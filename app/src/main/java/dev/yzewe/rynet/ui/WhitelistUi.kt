@@ -112,17 +112,37 @@ internal fun WhitelistGroup(
         return p to sub
     }
 
-    val wlSel = settings.wlServer()
-    val wlFound = findLabel(wlSel)
+    val wlSels = settings.wlServerList()
+    val activeWlSel = wlState.activeServer ?: wlSels.firstOrNull()
+    val wlFound = findLabel(activeWlSel)
     val chainSel = settings.wlChainServer()
     val chainFound = findLabel(chainSel)
+
+    val wlServersSummary = when {
+        wlSels.isEmpty() -> tr(
+            "Не выбраны — выберите один или несколько серверов",
+            "Not selected — pick one or more servers"
+        )
+
+        wlSels.size == 1 -> {
+            val s = wlSels[0]
+            findLabel(s)?.let { (p, sub) -> "${p.flag} ${p.name}".trim() + " · ${sub.title}" } ?: s.profile
+        }
+
+        else -> {
+            val names = wlSels.map { s -> findLabel(s)?.first?.let { p -> "${p.flag} ${p.name}".trim() } ?: s.profile }
+            val preview = names.take(3).joinToString(", ") + if (names.size > 3) " +${names.size - 3}" else ""
+            tr("Выбрано: ${wlSels.size} · автовыбор лучшего", "Selected: ${wlSels.size} · auto best") + "\n" + preview
+        }
+    }
 
     WhitelistStatusCard(
         settings = settings,
         state = wlState,
-        wlLabel = wlFound?.let { (p, sub) -> "${p.flag} ${p.name}".trim() + " · ${sub.title}" } ?: wlSel?.profile,
+        wlLabel = wlFound?.let { (p, sub) -> "${p.flag} ${p.name}".trim() + " · ${sub.title}" } ?: activeWlSel?.profile,
         chainLabel = chainFound?.let { (p, sub) -> "${p.flag} ${p.name}".trim() + " · ${sub.title}" } ?: chainSel?.profile,
         savedLabel = wlState.savedServer?.let { s -> findLabel(s)?.let { (p, _) -> "${p.flag} ${p.name}".trim() } ?: s.profile },
+        showCheck = settings.wlMode == WhitelistBypassMode.Auto || wlSels.size > 1,
         onCheckNow = { RynetService.wlCheck(ctx) }
     )
 
@@ -172,13 +192,8 @@ internal fun WhitelistGroup(
             Item(
                 Glyph.Flag,
                 MaterialShapes.Cookie9Sided,
-                tr("Сервер для обхода белых списков", "Whitelist bypass server"),
-                wlFound?.let { (p, sub) ->
-                    "${p.flag} ${p.name}".trim() + " · ${sub.title}"
-                } ?: wlSel?.profile ?: tr(
-                    "Не выбран — выберите основной сервер при ограничениях",
-                    "Not selected — pick primary bypass server"
-                ),
+                tr("Серверы для обхода белых списков", "Whitelist bypass servers"),
+                wlServersSummary,
                 enabled = on
             ) { pickWlServer = true },
             Item(
@@ -236,6 +251,9 @@ internal fun WhitelistGroup(
                 ) { hostsDialog = false }
             )
         )
+    }
+
+    Reveal(settings.wlMode == WhitelistBypassMode.Auto || wlSels.size > 1) {
         ChoiceBlock(
             tr("Интервал проверки", "Check interval"),
             WL_INTERVALS,
@@ -263,26 +281,12 @@ internal fun WhitelistGroup(
     )
 
     if (pickWlServer) {
-        WlServerPickerSheet(
-            title = tr("Сервер для обхода белых списков", "Whitelist bypass server"),
+        WlServersMultiPickerSheet(
+            settings = settings,
             groups = groups,
-            selected = wlSel,
-            exclude = null,
-            allowClear = true,
-            warnUdp = false,
+            onChange = onChange,
             onDismiss = { pickWlServer = false }
-        ) { picked ->
-            pickWlServer = false
-            val sameAsChain = picked != null && picked == chainSel
-            onChange(
-                settings.copy(
-                    wlServerSub = picked?.sub.orEmpty(),
-                    wlServerProfile = picked?.profile.orEmpty(),
-                    wlChainSub = if (sameAsChain) "" else settings.wlChainSub,
-                    wlChainProfile = if (sameAsChain) "" else settings.wlChainProfile
-                )
-            )
-        }
+        )
     }
 
     if (pickChainServer) {
@@ -290,7 +294,7 @@ internal fun WhitelistGroup(
             title = tr("Сервер для цепочки (РФ)", "Chain server (RU)"),
             groups = groups,
             selected = chainSel,
-            exclude = wlSel,
+            exclude = wlSels.toSet(),
             allowClear = true,
             warnUdp = true,
             onDismiss = { pickChainServer = false }
@@ -358,6 +362,7 @@ private fun WhitelistStatusCard(
     wlLabel: String?,
     chainLabel: String?,
     savedLabel: String?,
+    showCheck: Boolean,
     onCheckNow: () -> Unit
 ) {
     val c = MaterialTheme.colorScheme
@@ -451,7 +456,57 @@ private fun WhitelistStatusCard(
             }
         }
 
-        if (settings.wlMode == WhitelistBypassMode.Auto) {
+        if (state.candidates.isNotEmpty()) {
+            Spacer(Modifier.height(10.dp))
+            Text(tr("Проверка серверов БС", "Bypass server checks"), style = MaterialTheme.typography.labelMedium, color = c.onSurfaceVariant)
+            Spacer(Modifier.height(4.dp))
+            state.candidates.forEach { cand ->
+                val isSelected = state.active && cand.selection == state.activeServer
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 34.dp)
+                        .then(
+                            if (isSelected) {
+                                Modifier
+                                    .clip(MaterialTheme.shapes.small)
+                                    .background(c.secondaryContainer.copy(alpha = 0.55f))
+                                    .padding(horizontal = 6.dp)
+                            } else {
+                                Modifier
+                            }
+                        ),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    FlagIcon(cand.flag, Modifier.size(width = 24.dp, height = 18.dp), RoundedCornerShape(4.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        cand.name.ifBlank { cand.profile },
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = if (isSelected) c.onSecondaryContainer else c.onSurface,
+                        modifier = Modifier.weight(1f),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    if (cand.slow) {
+                        Spacer(Modifier.width(6.dp))
+                        Chip(tr("медленный", "slow"), container = c.errorContainer, content = c.onErrorContainer)
+                    }
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        if (cand.ok) tr("${cand.ms} мс", "${cand.ms} ms") else tr("не отвечает", "unreachable"),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = when {
+                            !cand.ok -> c.error
+                            isSelected -> c.onSecondaryContainer
+                            else -> c.onSurfaceVariant
+                        }
+                    )
+                }
+            }
+        }
+
+        if (showCheck) {
             Spacer(Modifier.height(12.dp))
             PillButton(
                 if (state.running) tr("Проверка…", "Checking…") else tr("Проверить сейчас", "Check now"),
@@ -474,11 +529,147 @@ private fun WhitelistStatusCard(
 }
 
 @Composable
+private fun WlServersMultiPickerSheet(
+    settings: Settings,
+    groups: List<Pair<Sub, List<Profile>>>?,
+    onChange: (Settings) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val c = MaterialTheme.colorScheme
+    val list = rememberLazyListState()
+    val selectedList = settings.wlServerList()
+    val selectedSet = selectedList.toSet()
+    val chainSel = settings.wlChainServer()
+    AppSheet(
+        title = tr("Серверы для обхода белых списков", "Whitelist bypass servers"),
+        onDismiss = onDismiss,
+        topDivider = list.canScrollBackward,
+        fillMaxHeight = true,
+        footer = {
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                if (selectedList.isNotEmpty()) {
+                    PillButton(
+                        tr("Сбросить", "Clear"),
+                        { onChange(settings.withWlServers(emptyList())) },
+                        Modifier.weight(1f),
+                        accent = false,
+                        padding = 12.dp
+                    )
+                }
+                PillButton(
+                    if (selectedList.isEmpty()) tr("Готово", "Done") else tr("Готово (${selectedList.size})", "Done (${selectedList.size})"),
+                    onDismiss,
+                    Modifier.weight(1f),
+                    padding = 12.dp
+                )
+            }
+        }
+    ) {
+        if (groups == null) {
+            Box(Modifier.fillMaxWidth().height(160.dp), contentAlignment = Alignment.Center) { LoadingIndicator() }
+            return@AppSheet
+        }
+        LazyColumn(
+            state = list,
+            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(Segments.Gap)
+        ) {
+            item(key = "hint") {
+                Text(
+                    tr(
+                        "Выберите один или несколько серверов. При включении обхода БС приложение автоматически проверит их и переключится на самый быстрый и стабильный.",
+                        "Pick one or more servers. When whitelist bypass runs, the app automatically benchmarks them and switches to the fastest stable one."
+                    ),
+                    style = PageType.rowSummary,
+                    color = c.onSurfaceVariant,
+                    modifier = Modifier.padding(bottom = 8.dp)
+                )
+            }
+            groups.forEach { (sub, servers) ->
+                val subSels = servers.map { Selection(sub.id, it.remarks) }
+                val allInSub = servers.isNotEmpty() && subSels.all { it in selectedSet }
+                item(key = "h:${sub.id}") {
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .padding(top = 8.dp)
+                            .clip(MaterialTheme.shapes.large)
+                            .clickable {
+                                val next = if (allInSub) {
+                                    selectedList.filterNot { it in subSels }
+                                } else {
+                                    (selectedList + subSels).distinct()
+                                }
+                                val updated = settings.withWlServers(next)
+                                val finalSettings = if (!allInSub && chainSel != null && chainSel in subSels) {
+                                    updated.copy(wlChainSub = "", wlChainProfile = "")
+                                } else {
+                                    updated
+                                }
+                                onChange(finalSettings)
+                            }
+                            .padding(end = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            sub.title,
+                            style = PageType.header,
+                            color = c.primary,
+                            modifier = Modifier.weight(1f).padding(start = 4.dp),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Checkbox(checked = allInSub, onCheckedChange = null, modifier = Modifier.padding(horizontal = 8.dp))
+                    }
+                }
+                itemsIndexed(servers, key = { _, p -> "${sub.id}\u001f${p.remarks}" }) { i, p ->
+                    val sel = Selection(sub.id, p.remarks)
+                    val chosen = sel in selectedSet
+                    val inChain = sel == chainSel
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 58.dp)
+                            .clip(Segments.shape(i, servers.size))
+                            .background(if (chosen) c.secondaryContainer else c.card)
+                            .clickable { onChange(settings.toggleWlServer(sel)) }
+                            .padding(start = 12.dp, end = 8.dp, top = 8.dp, bottom = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        FlagIcon(p.flag, Modifier.size(width = 36.dp, height = 27.dp), MaterialTheme.shapes.small)
+                        Spacer(Modifier.width(12.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                p.name,
+                                style = MaterialTheme.typography.bodyLarge,
+                                color = if (chosen) c.onSecondaryContainer else c.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            val hint = if (inChain) {
+                                tr("${p.kind} · сейчас в цепочке РФ", "${p.kind} · currently RU chain")
+                            } else {
+                                p.kind
+                            }
+                            Text(hint, style = MaterialTheme.typography.bodySmall, color = c.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                        Checkbox(checked = chosen, onCheckedChange = null, modifier = Modifier.padding(horizontal = 8.dp))
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
 private fun WlServerPickerSheet(
     title: String,
     groups: List<Pair<Sub, List<Profile>>>?,
     selected: Selection?,
-    exclude: Selection?,
+    exclude: Set<Selection>,
     allowClear: Boolean,
     warnUdp: Boolean,
     onDismiss: () -> Unit,
@@ -533,7 +724,7 @@ private fun WlServerPickerSheet(
                 itemsIndexed(servers, key = { _, p -> "${sub.id}\u001f${p.remarks}" }) { i, p ->
                     val sel = Selection(sub.id, p.remarks)
                     val chosen = sel == selected
-                    val isExcluded = sel == exclude
+                    val isExcluded = sel in exclude
                     val udpBlocked = warnUdp && AutoSelect.isUdp(p)
                     val clickable = !isExcluded
                     Row(

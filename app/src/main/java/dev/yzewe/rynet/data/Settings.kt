@@ -295,6 +295,7 @@ data class Settings(
     val wlNotify: Boolean = true,
     val wlServerSub: String = "",
     val wlServerProfile: String = "",
+    val wlServers: List<Selection> = emptyList(),
     val wlChainSub: String = "",
     val wlChainProfile: String = "",
     val wlChainSetIds: List<String> = emptyList(),
@@ -304,7 +305,32 @@ data class Settings(
 ) {
     fun chainEntry(): Selection? = if (chain && chainSub.isNotEmpty() && chainProfile.isNotEmpty()) Selection(chainSub, chainProfile) else null
 
-    fun wlServer(): Selection? = Selection(wlServerSub, wlServerProfile).takeIf { wlServerSub.isNotEmpty() && wlServerProfile.isNotEmpty() }
+    fun wlServerList(): List<Selection> = wlServers.ifEmpty {
+        listOfNotNull(Selection(wlServerSub, wlServerProfile).takeIf { wlServerSub.isNotEmpty() && wlServerProfile.isNotEmpty() })
+    }.distinct()
+
+    fun wlServer(): Selection? = wlServerList().firstOrNull()
+
+    fun hasWlServers(): Boolean = wlServerList().isNotEmpty()
+
+    fun withWlServers(list: List<Selection>): Settings {
+        val clean = list.filter { it.sub.isNotEmpty() && it.profile.isNotEmpty() }.distinct()
+        return copy(
+            wlServers = clean,
+            wlServerSub = clean.firstOrNull()?.sub.orEmpty(),
+            wlServerProfile = clean.firstOrNull()?.profile.orEmpty()
+        )
+    }
+
+    fun toggleWlServer(sel: Selection): Settings {
+        val current = wlServerList()
+        val adding = sel !in current
+        val next = if (adding) current + sel else current - sel
+        val clearChain = adding && sel == wlChainServer()
+        return withWlServers(next).let { s ->
+            if (clearChain) s.copy(wlChainSub = "", wlChainProfile = "") else s
+        }
+    }
 
     fun wlChainServer(): Selection? = Selection(wlChainSub, wlChainProfile).takeIf { wlChainSub.isNotEmpty() && wlChainProfile.isNotEmpty() }
 
@@ -427,8 +453,9 @@ data class Settings(
         .put("wlFree", wlFree)
         .put("wlInterval", wlInterval)
         .put("wlNotify", wlNotify)
-        .put("wlServerSub", wlServerSub)
-        .put("wlServerProfile", wlServerProfile)
+        .put("wlServerSub", wlServerList().firstOrNull()?.sub.orEmpty())
+        .put("wlServerProfile", wlServerList().firstOrNull()?.profile.orEmpty())
+        .put("wlServers", JSONArray(wlServerList().map { JSONObject().put("sub", it.sub).put("profile", it.profile) }))
         .put("wlChainSub", wlChainSub)
         .put("wlChainProfile", wlChainProfile)
         .put("wlChainSetIds", JSONArray(wlChainSetIds))
@@ -467,24 +494,21 @@ data class Settings(
     fun autoWlSub(sub: String, on: Boolean): Settings = copy(autoWlSubs = autoWlSubs.filter { it != sub } + if (on) listOf(sub) else emptyList(), autoWl = if (on) autoWl - sub else autoWl)
 
     fun onlySubs(ids: Set<String>): Settings {
-        val clearWl = wlServerSub.isNotEmpty() && wlServerSub !in ids
         val clearChain = wlChainSub.isNotEmpty() && wlChainSub !in ids
         return copy(
             autoSkipSubs = autoSkipSubs.filter { it in ids },
             autoSkip = autoSkip.filterKeys { it in ids },
             autoWlSubs = autoWlSubs.filter { it in ids },
             autoWl = autoWl.filterKeys { it in ids },
-            wlServerSub = if (clearWl) "" else wlServerSub,
-            wlServerProfile = if (clearWl) "" else wlServerProfile,
             wlChainSub = if (clearChain) "" else wlChainSub,
             wlChainProfile = if (clearChain) "" else wlChainProfile
-        )
+        ).withWlServers(wlServerList().filter { it.sub in ids })
     }
 
     fun serviceDiffers(other: Settings): Boolean = autoSelect != other.autoSelect || autoInterval != other.autoInterval ||
         reserveOnlyOnWhitelists != other.reserveOnlyOnWhitelists || autoWhitelist != other.autoWhitelist ||
         wlEnabled != other.wlEnabled || wlMode != other.wlMode || wlHome != other.wlHome || wlFree != other.wlFree ||
-        wlInterval != other.wlInterval || wlNotify != other.wlNotify || wlServer() != other.wlServer() ||
+        wlInterval != other.wlInterval || wlNotify != other.wlNotify || wlServerList() != other.wlServerList() ||
         wlChainServer() != other.wlChainServer() || wlChainSetIds != other.wlChainSetIds ||
         wlChainRuleKeys != other.wlChainRuleKeys || wlChainSmartRu != other.wlChainSmartRu ||
         WhitelistBypass.chainRules(this) != WhitelistBypass.chainRules(other) ||
@@ -541,109 +565,130 @@ data class Settings(
             runCatching { fromJson(JSONObject(it)) }.getOrNull()
         } ?: Settings()
 
-        fun fromJson(o: JSONObject): Settings = migrate(
-            Settings(
-                routing = RoutingMode.of(o.optString("routingMode"))
-                    ?: if (o.optBoolean("subscriptionRules", true)) RoutingMode.Subscription else RoutingMode.Global,
-                pingMode = PingMode.of(o.optString("pingMode")) ?: PingMode.ProxyWarm,
-                pingOnStart = o.optBoolean("pingOnStart", false),
-                sort = ServerSort.of(o.optString("sort")) ?: ServerSort.Default,
-                view = ServerView.of(o.optString("view")) ?: ServerView.Groups,
-                sectionRadius = o.optInt("sectionRadius", 16).coerceIn(0, 32),
-                sectionDivider = SectionDivider.of(o.optString("sectionDivider")) ?: SectionDivider.Gap,
-                serverInfo = ServerInfo.of(o.optString("serverInfo")) ?: ServerInfo.Description,
-                grid = ServerGrid.of(o.optString("grid")) ?: ServerGrid.Auto,
-                homeBg = HomeBg.of(o.optString("homeBg")) ?: HomeBg.Grain,
-                exitFlags = o.optBoolean("exitFlags", true),
-                pingParallel = o.optInt("pingParallel", 16).let { if (it == 0) 32 else it },
-                pingTimeout = o.optInt("pingTimeout", 5),
-                pingUrl = o.optString("pingUrl"),
-                ipUrl = o.optString("ipUrl"),
-                fakeDns = o.optBoolean("fakeDns", false),
-                serverDns = ServerDns.of(o.optString("serverDns")) ?: ServerDns.Auto,
-                serverDnsCustom = o.optString("serverDnsCustom"),
-                dnsServers = o.optString("dnsServers"),
-                pins = o.optJSONObject("pins")?.let { p -> p.keys().asSequence().associateWith { k -> p.optJSONArray(k)?.let { a -> (0 until a.length()).map(a::optString).filter(String::isNotEmpty) }.orEmpty() }.filterValues { it.isNotEmpty() } }.orEmpty(),
-                perServerDns = o.optJSONObject("perServerDns")?.let { p -> p.keys().asSequence().associateWith { k -> p.optJSONObject(k)?.let { m -> m.keys().asSequence().associateWith(m::optString).filterValues(String::isNotBlank) }.orEmpty() }.filterValues { it.isNotEmpty() } }.orEmpty(),
-                hwid = o.optString("hwid"),
-                sendHwid = o.optBoolean("sendHwid", true),
-                autoUpdate = o.optBoolean("autoUpdate", true),
-                subHeaders = o.optString("subHeaders"),
-                subClient = SubClient.of(o.optString("subClient")) ?: SubClient.Happ,
-                userRules = o.optString("userRules"),
-                rules = migrateApps(Rules.fromJson(o.optJSONArray("rules")), o),
-                sets = RuleSets.fromJson(o.optJSONArray("sets")),
-                rest = RuleAction.of(o.optString("rest")) ?: RuleAction.Proxy,
-                autostart = o.optBoolean("autostart", false),
-                wifiPause = o.optBoolean("wifiPause", false),
-                lockOff = o.optBoolean("lockOff", false),
-                proxyMode = o.optBoolean("proxyMode", false),
-                proxyPort = o.optInt("proxyPort", 10808).takeIf { it in 1024..65535 } ?: 10808,
-                remoteControl = o.optBoolean("remoteControl", false),
-                theme = ThemeMode.of(o.optString("theme")) ?: ThemeMode.System,
-                wallpaperColors = o.optBoolean("wallpaperColors", true),
-                seedColor = seedOf(o.optString("seedColor")),
-                debugLog = o.optBoolean("debugLog", false),
-                sendLogs = o.optBoolean("sendLogs", false),
-                uiDebug = o.optBoolean("uiDebug", false),
-                orbStyle = o.optString("orbStyle", "wave"),
-                healthCheck = o.optBoolean("healthCheck", false),
-                healthSec = o.optInt("healthSec", o.optInt("healthInterval", 5) * 60).let { s -> HEALTH_STEPS.minBy { kotlin.math.abs(it - s) } },
-                healthNotify = o.optBoolean("healthNotify", true),
-                autoSwitch = o.optBoolean("autoSwitch", false),
-                healthIdle = o.optBoolean("healthIdle", false),
-                killSwitch = o.optBoolean("killSwitch", false),
-                background = o.optBoolean("background", false),
-                notifyDetails = o.optBoolean("notifyDetails", false),
-                liveUpdate = o.optBoolean("liveUpdate", true),
-                liveChip = LiveChip.of(o.optString("liveChip")) ?: LiveChip.Timer,
-                refreshNotices = o.optBoolean("refreshNotices", false),
-                mtu = o.optInt("mtu", 0),
-                vpnAppsOnly = o.optBoolean("vpnAppsOnly", false),
-                fragment = o.optBoolean("fragment", false),
-                fragmentLength = o.optString("fragmentLength", Fragment.Light.length),
-                fragmentInterval = o.optString("fragmentInterval", Fragment.Light.interval),
-                chain = o.optBoolean("chain", false),
-                chainSub = o.optString("chainSub"),
-                chainProfile = o.optString("chainProfile"),
-                autoSelect = o.optBoolean("autoSelect", false),
-                autoFeature = o.optBoolean("autoFeature", o.optBoolean("autoSelect", false)),
-                autoSkipSubs = o.optJSONArray("autoSkipSubs")?.let { a -> (0 until a.length()).map(a::optString).filter(String::isNotEmpty) }.orEmpty(),
-                autoWlSubs = o.optJSONArray("autoWlSubs")?.let { a -> (0 until a.length()).map(a::optString).filter(String::isNotEmpty) }.orEmpty(),
-                autoWl = o.optJSONObject("autoWl")?.let { p -> p.keys().asSequence().associateWith { k -> p.optJSONArray(k)?.let { a -> (0 until a.length()).map(a::optString).filter(String::isNotEmpty) }.orEmpty() }.filterValues { it.isNotEmpty() } }.orEmpty(),
-                autoSkip = o.optJSONObject("autoSkip")?.let { p -> p.keys().asSequence().associateWith { k -> p.optJSONArray(k)?.let { a -> (0 until a.length()).map(a::optString).filter(String::isNotEmpty) }.orEmpty() }.filterValues { it.isNotEmpty() } }.orEmpty(),
-                autoPins = o.optBoolean("autoPins", true),
-                autoTransports = o.optJSONArray("autoTransports")?.let { a -> (0 until a.length()).map(a::optString).filter(String::isNotEmpty) }.orEmpty(),
-                autoWhitelist = WhitelistMode.of(o.optString("autoWhitelist")) ?: WhitelistMode.Auto,
-                autoHome = o.optString("autoHome", AUTO_HOME).takeIf { it.isNotBlank() && it !in AUTO_HOME_OLD } ?: AUTO_HOME,
-                autoFree = o.optString("autoFree", AUTO_FREE).ifBlank { AUTO_FREE },
-                autoInterval = o.optInt("autoInterval", 15),
-                autoMargin = o.optInt("autoMargin", 50),
-                reserveOnlyOnWhitelists = o.optBoolean("reserveOnlyOnWhitelists", false),
-                autoSpeed = o.optBoolean("autoSpeed", true),
-                autoSaveData = o.optBoolean("autoSaveData", false),
-                autoNotify = o.optBoolean("autoNotify", true),
-                wlEnabled = o.optBoolean("wlEnabled", false),
-                wlMode = WhitelistBypassMode.of(o.optString("wlMode")) ?: WhitelistBypassMode.Auto,
-                wlHome = o.optString("wlHome")
-                    .takeIf { o.has("wlHome") && it.isNotBlank() && it !in AUTO_HOME_OLD }
-                    ?: o.optString("autoHome", AUTO_HOME).takeIf { it.isNotBlank() && it !in AUTO_HOME_OLD }
-                    ?: AUTO_HOME,
-                wlFree = o.optString("wlFree")
-                    .takeIf { o.has("wlFree") && it.isNotBlank() }
-                    ?: o.optString("autoFree", AUTO_FREE).ifBlank { AUTO_FREE },
-                wlInterval = o.optInt("wlInterval", 5).coerceIn(1, 60),
-                wlNotify = o.optBoolean("wlNotify", true),
-                wlServerSub = o.optString("wlServerSub"),
-                wlServerProfile = o.optString("wlServerProfile"),
-                wlChainSub = o.optString("wlChainSub"),
-                wlChainProfile = o.optString("wlChainProfile"),
-                wlChainSetIds = o.optJSONArray("wlChainSetIds")?.let { a -> (0 until a.length()).map(a::optString).filter(String::isNotEmpty) }.orEmpty(),
-                wlChainRuleKeys = o.optJSONArray("wlChainRuleKeys")?.let { a -> (0 until a.length()).map(a::optString).filter(String::isNotEmpty) }.orEmpty(),
-                wlChainSmartRu = o.optBoolean("wlChainSmartRu", false),
-                dismissedNotices = o.optJSONArray("dismissedNotices")?.let { a -> (0 until a.length()).map(a::optString).filter(String::isNotEmpty) }.orEmpty()
+        private fun parseWlServers(o: JSONObject): List<Selection> {
+            val parsed = o.optJSONArray("wlServers")?.let { a ->
+                (0 until a.length()).mapNotNull { i ->
+                    a.optJSONObject(i)?.let { item ->
+                        val sub = item.optString("sub")
+                        val prof = item.optString("profile")
+                        Selection(sub, prof).takeIf { sub.isNotEmpty() && prof.isNotEmpty() }
+                    }
+                }
+            }?.distinct().orEmpty()
+            return parsed.ifEmpty {
+                val sub = o.optString("wlServerSub")
+                val prof = o.optString("wlServerProfile")
+                listOfNotNull(Selection(sub, prof).takeIf { sub.isNotEmpty() && prof.isNotEmpty() })
+            }
+        }
+
+        fun fromJson(o: JSONObject): Settings {
+            val wlList = parseWlServers(o)
+            return migrate(
+                Settings(
+                    routing = RoutingMode.of(o.optString("routingMode"))
+                        ?: if (o.optBoolean("subscriptionRules", true)) RoutingMode.Subscription else RoutingMode.Global,
+                    pingMode = PingMode.of(o.optString("pingMode")) ?: PingMode.ProxyWarm,
+                    pingOnStart = o.optBoolean("pingOnStart", false),
+                    sort = ServerSort.of(o.optString("sort")) ?: ServerSort.Default,
+                    view = ServerView.of(o.optString("view")) ?: ServerView.Groups,
+                    sectionRadius = o.optInt("sectionRadius", 16).coerceIn(0, 32),
+                    sectionDivider = SectionDivider.of(o.optString("sectionDivider")) ?: SectionDivider.Gap,
+                    serverInfo = ServerInfo.of(o.optString("serverInfo")) ?: ServerInfo.Description,
+                    grid = ServerGrid.of(o.optString("grid")) ?: ServerGrid.Auto,
+                    homeBg = HomeBg.of(o.optString("homeBg")) ?: HomeBg.Grain,
+                    exitFlags = o.optBoolean("exitFlags", true),
+                    pingParallel = o.optInt("pingParallel", 16).let { if (it == 0) 32 else it },
+                    pingTimeout = o.optInt("pingTimeout", 5),
+                    pingUrl = o.optString("pingUrl"),
+                    ipUrl = o.optString("ipUrl"),
+                    fakeDns = o.optBoolean("fakeDns", false),
+                    serverDns = ServerDns.of(o.optString("serverDns")) ?: ServerDns.Auto,
+                    serverDnsCustom = o.optString("serverDnsCustom"),
+                    dnsServers = o.optString("dnsServers"),
+                    pins = o.optJSONObject("pins")?.let { p -> p.keys().asSequence().associateWith { k -> p.optJSONArray(k)?.let { a -> (0 until a.length()).map(a::optString).filter(String::isNotEmpty) }.orEmpty() }.filterValues { it.isNotEmpty() } }.orEmpty(),
+                    perServerDns = o.optJSONObject("perServerDns")?.let { p -> p.keys().asSequence().associateWith { k -> p.optJSONObject(k)?.let { m -> m.keys().asSequence().associateWith(m::optString).filterValues(String::isNotBlank) }.orEmpty() }.filterValues { it.isNotEmpty() } }.orEmpty(),
+                    hwid = o.optString("hwid"),
+                    sendHwid = o.optBoolean("sendHwid", true),
+                    autoUpdate = o.optBoolean("autoUpdate", true),
+                    subHeaders = o.optString("subHeaders"),
+                    subClient = SubClient.of(o.optString("subClient")) ?: SubClient.Happ,
+                    userRules = o.optString("userRules"),
+                    rules = migrateApps(Rules.fromJson(o.optJSONArray("rules")), o),
+                    sets = RuleSets.fromJson(o.optJSONArray("sets")),
+                    rest = RuleAction.of(o.optString("rest")) ?: RuleAction.Proxy,
+                    autostart = o.optBoolean("autostart", false),
+                    wifiPause = o.optBoolean("wifiPause", false),
+                    lockOff = o.optBoolean("lockOff", false),
+                    proxyMode = o.optBoolean("proxyMode", false),
+                    proxyPort = o.optInt("proxyPort", 10808).takeIf { it in 1024..65535 } ?: 10808,
+                    remoteControl = o.optBoolean("remoteControl", false),
+                    theme = ThemeMode.of(o.optString("theme")) ?: ThemeMode.System,
+                    wallpaperColors = o.optBoolean("wallpaperColors", true),
+                    seedColor = seedOf(o.optString("seedColor")),
+                    debugLog = o.optBoolean("debugLog", false),
+                    sendLogs = o.optBoolean("sendLogs", false),
+                    uiDebug = o.optBoolean("uiDebug", false),
+                    orbStyle = o.optString("orbStyle", "wave"),
+                    healthCheck = o.optBoolean("healthCheck", false),
+                    healthSec = o.optInt("healthSec", o.optInt("healthInterval", 5) * 60).let { s -> HEALTH_STEPS.minBy { kotlin.math.abs(it - s) } },
+                    healthNotify = o.optBoolean("healthNotify", true),
+                    autoSwitch = o.optBoolean("autoSwitch", false),
+                    healthIdle = o.optBoolean("healthIdle", false),
+                    killSwitch = o.optBoolean("killSwitch", false),
+                    background = o.optBoolean("background", false),
+                    notifyDetails = o.optBoolean("notifyDetails", false),
+                    liveUpdate = o.optBoolean("liveUpdate", true),
+                    liveChip = LiveChip.of(o.optString("liveChip")) ?: LiveChip.Timer,
+                    refreshNotices = o.optBoolean("refreshNotices", false),
+                    mtu = o.optInt("mtu", 0),
+                    vpnAppsOnly = o.optBoolean("vpnAppsOnly", false),
+                    fragment = o.optBoolean("fragment", false),
+                    fragmentLength = o.optString("fragmentLength", Fragment.Light.length),
+                    fragmentInterval = o.optString("fragmentInterval", Fragment.Light.interval),
+                    chain = o.optBoolean("chain", false),
+                    chainSub = o.optString("chainSub"),
+                    chainProfile = o.optString("chainProfile"),
+                    autoSelect = o.optBoolean("autoSelect", false),
+                    autoFeature = o.optBoolean("autoFeature", o.optBoolean("autoSelect", false)),
+                    autoSkipSubs = o.optJSONArray("autoSkipSubs")?.let { a -> (0 until a.length()).map(a::optString).filter(String::isNotEmpty) }.orEmpty(),
+                    autoWlSubs = o.optJSONArray("autoWlSubs")?.let { a -> (0 until a.length()).map(a::optString).filter(String::isNotEmpty) }.orEmpty(),
+                    autoWl = o.optJSONObject("autoWl")?.let { p -> p.keys().asSequence().associateWith { k -> p.optJSONArray(k)?.let { a -> (0 until a.length()).map(a::optString).filter(String::isNotEmpty) }.orEmpty() }.filterValues { it.isNotEmpty() } }.orEmpty(),
+                    autoSkip = o.optJSONObject("autoSkip")?.let { p -> p.keys().asSequence().associateWith { k -> p.optJSONArray(k)?.let { a -> (0 until a.length()).map(a::optString).filter(String::isNotEmpty) }.orEmpty() }.filterValues { it.isNotEmpty() } }.orEmpty(),
+                    autoPins = o.optBoolean("autoPins", true),
+                    autoTransports = o.optJSONArray("autoTransports")?.let { a -> (0 until a.length()).map(a::optString).filter(String::isNotEmpty) }.orEmpty(),
+                    autoWhitelist = WhitelistMode.of(o.optString("autoWhitelist")) ?: WhitelistMode.Auto,
+                    autoHome = o.optString("autoHome", AUTO_HOME).takeIf { it.isNotBlank() && it !in AUTO_HOME_OLD } ?: AUTO_HOME,
+                    autoFree = o.optString("autoFree", AUTO_FREE).ifBlank { AUTO_FREE },
+                    autoInterval = o.optInt("autoInterval", 15),
+                    autoMargin = o.optInt("autoMargin", 50),
+                    reserveOnlyOnWhitelists = o.optBoolean("reserveOnlyOnWhitelists", false),
+                    autoSpeed = o.optBoolean("autoSpeed", true),
+                    autoSaveData = o.optBoolean("autoSaveData", false),
+                    autoNotify = o.optBoolean("autoNotify", true),
+                    wlEnabled = o.optBoolean("wlEnabled", false),
+                    wlMode = WhitelistBypassMode.of(o.optString("wlMode")) ?: WhitelistBypassMode.Auto,
+                    wlHome = o.optString("wlHome")
+                        .takeIf { o.has("wlHome") && it.isNotBlank() && it !in AUTO_HOME_OLD }
+                        ?: o.optString("autoHome", AUTO_HOME).takeIf { it.isNotBlank() && it !in AUTO_HOME_OLD }
+                        ?: AUTO_HOME,
+                    wlFree = o.optString("wlFree")
+                        .takeIf { o.has("wlFree") && it.isNotBlank() }
+                        ?: o.optString("autoFree", AUTO_FREE).ifBlank { AUTO_FREE },
+                    wlInterval = o.optInt("wlInterval", 5).coerceIn(1, 60),
+                    wlNotify = o.optBoolean("wlNotify", true),
+                    wlServerSub = wlList.firstOrNull()?.sub.orEmpty(),
+                    wlServerProfile = wlList.firstOrNull()?.profile.orEmpty(),
+                    wlServers = wlList,
+                    wlChainSub = o.optString("wlChainSub"),
+                    wlChainProfile = o.optString("wlChainProfile"),
+                    wlChainSetIds = o.optJSONArray("wlChainSetIds")?.let { a -> (0 until a.length()).map(a::optString).filter(String::isNotEmpty) }.orEmpty(),
+                    wlChainRuleKeys = o.optJSONArray("wlChainRuleKeys")?.let { a -> (0 until a.length()).map(a::optString).filter(String::isNotEmpty) }.orEmpty(),
+                    wlChainSmartRu = o.optBoolean("wlChainSmartRu", false),
+                    dismissedNotices = o.optJSONArray("dismissedNotices")?.let { a -> (0 until a.length()).map(a::optString).filter(String::isNotEmpty) }.orEmpty()
+                )
             )
-        )
+        }
 
         private fun migrate(s: Settings): Settings {
             if (s.routing != RoutingMode.Custom) return s

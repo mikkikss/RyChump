@@ -100,6 +100,7 @@ import dev.yzewe.rynet.data.Status
 import dev.yzewe.rynet.data.ThemeMode
 import dev.yzewe.rynet.data.WhitelistBypassMode
 import dev.yzewe.rynet.data.WhitelistState
+import dev.yzewe.rynet.plural
 import dev.yzewe.rynet.tr
 import dev.yzewe.rynet.ui.SettingsPage
 import dev.yzewe.rynet.ui.chumpy.components.AccentRow
@@ -661,14 +662,16 @@ fun ChumpyConnectionScreen(
                 )
             },
             {
+                val wlCount = settings.wlServerList().size
                 val wlSupporting = when {
                     wlState.active && wlState.chainActive -> tr("Активен • цепочка БС → РФ", "Active • WL → RU chain")
                     wlState.active -> tr("Активен • подключён сервер обхода БС", "Active • bypass server connected")
-                    settings.wlEnabled && settings.wlServer() == null -> tr("Вкл • выберите сервер для обхода БС", "On • pick a bypass server")
-                    settings.wlEnabled -> tr(
-                        "Вкл • ${settings.wlMode.title}${if (settings.wlChainServer() != null) " · цепочка РФ" else ""}",
-                        "On • ${settings.wlMode.title}${if (settings.wlChainServer() != null) " · RU chain" else ""}",
-                    )
+                    settings.wlEnabled && wlCount == 0 -> tr("Вкл • выберите серверы для обхода БС", "On • pick bypass servers")
+                    settings.wlEnabled -> {
+                        val poolLabel = if (wlCount > 1) " · ${plural(wlCount, "сервер", "сервера", "серверов", "server")}" else ""
+                        val chainLabel = if (settings.wlChainServer() != null) tr(" · цепочка РФ", " · RU chain") else ""
+                        tr("Вкл • ${settings.wlMode.title}$poolLabel$chainLabel", "On • ${settings.wlMode.title}$poolLabel$chainLabel")
+                    }
                     else -> tr("Выкл • независимый обход и цепочка РФ", "Off • independent bypass & RU chain")
                 }
                 ScreenLinkRow(

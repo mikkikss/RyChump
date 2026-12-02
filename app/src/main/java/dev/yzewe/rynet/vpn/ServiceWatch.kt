@@ -86,7 +86,7 @@ internal fun RynetService.watchNetwork() {
             val s = Settings.load(this@watchNetwork)
             wlHoldUntil = 0L
             main.removeCallbacks(wlNet)
-            if (s.wlEnabled && s.wlServer() != null && s.wlMode == WhitelistBypassMode.Auto) {
+            if (s.wlEnabled && s.hasWlServers() && (s.wlMode == WhitelistBypassMode.Auto || s.wlServerList().size > 1)) {
                 main.postDelayed(wlNet, AUTO_NET_MS)
             }
             main.removeCallbacks(autoNet)

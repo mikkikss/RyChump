@@ -549,7 +549,7 @@ class ChumpyUiSmokeTest {
         }
         rule.mainClock.advanceTimeBy(500)
         rule.onNodeWithText("Обход белых списков").assertExists()
-        rule.onNodeWithText("Сервер для обхода белых списков").assertExists()
+        rule.onNodeWithText("Серверы для обхода белых списков").assertExists()
         rule.onNodeWithText("Сервер для цепочки (РФ)").assertExists()
         rule.onNodeWithText("Правила для цепочки").assertExists()
     }

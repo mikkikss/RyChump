@@ -69,19 +69,19 @@ class BackupTest {
 
     @Test
     fun pingPartExportsAndRestoresWhitelistSettings() {
+        val wl1 = Selection("sub-wl", "LTE Bypass")
+        val wl2 = Selection("sub-wl2", "LTE Reserve")
         val saved = Settings(
             autoSelect = true,
             autoFeature = true,
             wlEnabled = true,
             wlMode = WhitelistBypassMode.Always,
-            wlServerSub = "sub-wl",
-            wlServerProfile = "LTE Bypass",
             wlChainSub = "sub-ru",
             wlChainProfile = "Moscow RU",
             wlChainSetIds = listOf("set-ru"),
             wlChainRuleKeys = listOf("domain\u001fgosuslugi.ru"),
             wlChainSmartRu = true
-        )
+        ).withWlServers(listOf(wl1, wl2))
         Settings.save(ctx, saved)
         val file = Backup.export(ctx, setOf(Backup.Part.Ping), "wl-backup")
 
@@ -91,6 +91,7 @@ class BackupTest {
 
         assertEquals(true, restored.wlEnabled)
         assertEquals(WhitelistBypassMode.Always, restored.wlMode)
+        assertEquals(listOf(wl1, wl2), restored.wlServerList())
         assertEquals("sub-wl", restored.wlServerSub)
         assertEquals("LTE Bypass", restored.wlServerProfile)
         assertEquals("sub-ru", restored.wlChainSub)

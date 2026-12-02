@@ -22,9 +22,9 @@ import dev.yzewe.rynet.data.VpnState
 import dev.yzewe.rynet.data.WhitelistBypass
 import dev.yzewe.rynet.data.WhitelistBypassMode
 import dev.yzewe.rynet.data.WhitelistState
+import dev.yzewe.rynet.data.WlCandidate
 import dev.yzewe.rynet.data.byRemarks
 import dev.yzewe.rynet.tr
-import dev.yzewe.rynet.ui.HomeActivity
 import dev.yzewe.rynet.ui.SettingsActivity
 import dev.yzewe.rynet.ui.SettingsPage
 import dev.yzewe.rynet.vpn.RynetService.Companion.AUTO
@@ -33,19 +33,19 @@ import dev.yzewe.rynet.vpn.RynetService.Companion.underlying
 import dev.yzewe.rynet.vpn.RynetService.Live
 import dev.yzewe.rynet.vpn.RynetService.WlWhy
 
-internal fun RynetService.wlDelay(s: Settings): Long? = if (s.wlEnabled && s.wlMode == WhitelistBypassMode.Auto && s.wlServer() != null) {
-    s.wlInterval.coerceIn(1, 60) * 60_000L
-} else {
-    null
+internal fun RynetService.wlDelay(s: Settings): Long? {
+    if (!s.wlEnabled || !s.hasWlServers()) return null
+    val want = s.wlMode == WhitelistBypassMode.Auto || s.wlServerList().size > 1
+    return if (want) s.wlInterval.coerceIn(1, 60) * 60_000L else null
 }
 
 internal fun RynetService.wlResolveOnConnect(requested: Selection, gen: Int): Pair<Selection, Boolean> {
     val s = Settings.load(this)
     val prev = WhitelistBypass.load(this)
-    val wlServer = s.wlServer()
+    val pool = s.wlServerList()
 
     if (prev.active) {
-        if (!s.wlEnabled || wlServer == null) {
+        if (!s.wlEnabled || pool.isEmpty()) {
             val restored = prev.savedServer?.takeIf { Subs.body(this, it.sub) != null } ?: requested
             WhitelistBypass.publish(
                 this,
@@ -65,20 +65,55 @@ internal fun RynetService.wlResolveOnConnect(requested: Selection, gen: Int): Pa
             VpnState.publish(this, VpnState(Status.Connecting, restored.profile))
             return restored to false
         }
-        return wlServer to true
+        val keep = prev.activeServer?.takeIf { it in pool }
+        if (keep != null) return keep to true
+
+        val pick = WhitelistBypass.pickBestServer(
+            this,
+            s,
+            current = null,
+            service = autoService(),
+            prepare = ::autoPrepare,
+            quick = true,
+            alive = { gen == generation }
+        )
+        val chosen = pick.chosen ?: pool.first()
+        WhitelistBypass.publish(
+            this,
+            prev.copy(
+                candidates = pick.candidates.ifEmpty { prev.candidates },
+                activeServer = chosen
+            )
+        )
+        if (gen == generation) {
+            Subs.select(this, chosen)
+            VpnState.publish(this, VpnState(Status.Connecting, chosen.profile))
+        }
+        return chosen to true
     }
 
-    if (!s.wlEnabled || wlServer == null) return requested to false
+    if (!s.wlEnabled || pool.isEmpty()) return requested to false
 
     val now = System.currentTimeMillis()
     if (s.wlMode == WhitelistBypassMode.Always) {
         val netName = AutoSelect.network(this, underlying())
-        wlSnapshotActivate(s, prev, requested, emptyList(), netName, now)
+        if (pool.size > 1) WhitelistBypass.publish(this, prev.copy(running = true))
+        val picked = WhitelistBypass.pickBestServer(
+            this,
+            s,
+            current = null,
+            service = autoService(),
+            prepare = ::autoPrepare,
+            quick = true,
+            alive = { gen == generation }
+        )
+        val chosen = picked.chosen ?: pool.first()
+        wlSnapshotActivate(s, prev, chosen, requested, emptyList(), picked.candidates, netName, now)
         if (gen == generation) {
-            Subs.select(this, wlServer)
-            VpnState.publish(this, VpnState(Status.Connecting, wlServer.profile))
+            Subs.select(this, chosen)
+            VpnState.publish(this, VpnState(Status.Connecting, chosen.profile))
         }
-        return wlServer to true
+        return chosen to true
     }
 
     if (live == null && SystemClock.elapsedRealtime() >= wlHoldUntil) {
@@ -95,14 +130,24 @@ internal fun RynetService.wlResolveOnConnect(requested: Selection, gen: Int): Pa
         }
         val delay = wlDelay(s) ?: 0L
         if (mode == NetMode.Whitelist) {
-            wlSnapshotActivate(s, prev, requested, probes, netName, now, delay)
+            val picked = WhitelistBypass.pickBestServer(
+                this,
+                s,
+                current = null,
+                service = autoService(),
+                prepare = ::autoPrepare,
+                quick = true,
+                alive = { gen == generation }
+            )
+            val chosen = picked.chosen ?: pool.first()
+            wlSnapshotActivate(s, prev, chosen, requested, probes, picked.candidates, netName, now, delay)
             if (gen == generation) {
-                Subs.select(this, wlServer)
-                VpnState.publish(this, VpnState(Status.Connecting, wlServer.profile))
-                if (s.wlNotify) runCatching { notifyWhitelist(true, wlServer, s.wlChainServer(), requested) }
+                Subs.select(this, chosen)
+                VpnState.publish(this, VpnState(Status.Connecting, chosen.profile))
+                if (s.wlNotify) runCatching { notifyWhitelist(true, chosen, s.wlChainServer(), requested) }
             }
-            Diag.event(this, "wl", "state" to "picked_on_connect", "to" to wlServer.profile)
-            return wlServer to true
+            Diag.event(this, "wl", "state" to "picked_on_connect", "to" to chosen.profile, "pool" to pool.size)
+            return chosen to true
         } else {
             WhitelistBypass.publish(
                 this,
@@ -124,13 +169,14 @@ internal fun RynetService.wlResolveOnConnect(requested: Selection, gen: Int): Pa
 private fun RynetService.wlSnapshotActivate(
     s: Settings,
     prev: WhitelistState,
+    chosen: Selection,
     savedServer: Selection,
     probes: List<Probe>,
+    candidates: List<WlCandidate>,
     netName: String,
     now: Long,
     delayMs: Long = wlDelay(s) ?: 0L
 ) {
-    val wlServer = s.wlServer() ?: return
     main.post {
         main.removeCallbacks(autoTick)
         main.removeCallbacks(autoNet)
@@ -145,11 +191,12 @@ private fun RynetService.wlSnapshotActivate(
             next = if (delayMs > 0) now + delayMs else 0L,
             network = netName,
             probes = probes,
+            candidates = candidates.ifEmpty { prev.candidates },
             chainError = null,
             savedServer = savedServer,
             savedRouting = s.routing,
             savedAutoSelect = s.autoSelect,
-            activeServer = wlServer,
+            activeServer = chosen,
             activeChainServer = s.wlChainServer()
         )
     )
@@ -181,7 +228,7 @@ internal fun RynetService.wlCheck(why: WlWhy) {
 private fun RynetService.wlRun(l: Live, gen: Int, why: WlWhy) {
     val s = Settings.load(this)
     val prev = WhitelistBypass.load(this)
-    val wlServer = s.wlServer()
+    val pool = s.wlServerList()
 
     fun later() {
         main.post {
@@ -202,23 +249,150 @@ private fun RynetService.wlRun(l: Live, gen: Int, why: WlWhy) {
     wlDeferred = false
 
     val current = Selection(l.sub, l.profile)
-    if (!s.wlEnabled || wlServer == null) {
+    if (!s.wlEnabled || pool.isEmpty()) {
         if (prev.active) {
             wlDeactivate(s, prev, gen, notify = false)
         }
         return
     }
 
+    val delay = wlDelay(s) ?: 0L
+
     if (s.wlMode == WhitelistBypassMode.Always) {
         if (!prev.active) {
-            wlActivate(s, prev, current, emptyList(), AutoSelect.network(this, underlying()), gen, notify = false)
-        } else if (prev.activeServer != wlServer || prev.activeChainServer != s.wlChainServer() || WhitelistBypass.chainRules(s) != wlLastChainRules) {
+            WhitelistBypass.publish(this, prev.copy(running = true))
+            val picked = WhitelistBypass.pickBestServer(
+                this,
+                s,
+                current = null,
+                service = autoService(),
+                prepare = ::autoPrepare,
+                quick = false,
+                alive = { gen == generation }
+            )
+            trimSoon()
+            if (gen != generation) return
+            val chosen = picked.chosen ?: pool.first()
+            wlActivate(
+                s,
+                prev,
+                chosen,
+                current,
+                emptyList(),
+                picked.candidates,
+                AutoSelect.network(this, underlying()),
+                gen,
+                notify = false
+            )
+        } else if (pool.size > 1 || current !in pool || prev.activeServer !in pool) {
+            WhitelistBypass.publish(this, prev.copy(running = true))
+            val poolCurrent = current.takeIf { it in pool }
+            val failed = why == WlWhy.Failing
+            val picked = WhitelistBypass.pickBestServer(
+                this,
+                s,
+                current = poolCurrent,
+                service = autoService(),
+                prepare = ::autoPrepare,
+                failed = failed,
+                quick = false,
+                alive = { gen == generation }
+            )
+            trimSoon()
+            if (gen != generation) return
+            val now = System.currentTimeMillis()
+            val chosen = picked.chosen ?: pool.first()
+            val held = why != WlWhy.Asked && !failed && poolCurrent != null && SystemClock.elapsedRealtime() < wlHoldUntil
+            val netName = prev.network.ifBlank { AutoSelect.network(this, underlying()) }
+            when {
+                chosen != current && (!held || poolCurrent == null) -> {
+                    wlSwitchServer(
+                        s,
+                        prev,
+                        current,
+                        chosen,
+                        prev.probes,
+                        picked.candidates,
+                        netName,
+                        gen,
+                        failed = failed,
+                        notify = s.wlNotify
+                    )
+                }
+
+                prev.activeChainServer != s.wlChainServer() || WhitelistBypass.chainRules(s) != wlLastChainRules -> {
+                    wlLastChainRules = WhitelistBypass.chainRules(s)
+                    WhitelistBypass.publish(
+                        this,
+                        prev.copy(
+                            running = false,
+                            at = now,
+                            next = if (delay > 0) now + delay else 0L,
+                            candidates = picked.candidates
+                        )
+                    )
+                    main.post {
+                        if (gen != generation) return@post
+                        Subs.select(this, current)
+                        connectInternal(current)
+                    }
+                }
+
+                else -> {
+                    WhitelistBypass.publish(
+                        this,
+                        prev.copy(
+                            running = false,
+                            at = now,
+                            next = if (delay > 0) now + delay else 0L,
+                            candidates = picked.candidates,
+                            network = netName
+                        )
+                    )
+                    later()
+                }
+            }
+        } else if (prev.activeChainServer != s.wlChainServer() || WhitelistBypass.chainRules(s) != wlLastChainRules) {
             wlLastChainRules = WhitelistBypass.chainRules(s)
             main.post {
                 if (gen != generation) return@post
-                Subs.select(this, wlServer)
-                connectInternal(wlServer)
+                Subs.select(this, current)
+                connectInternal(current)
             }
+        }
+        return
+    }
+
+    if (why == WlWhy.Failing && prev.active) {
+        WhitelistBypass.publish(this, prev.copy(running = true))
+        val poolCurrent = current.takeIf { it in pool }
+        val picked = WhitelistBypass.pickBestServer(
+            this,
+            s,
+            current = poolCurrent,
+            service = autoService(),
+            prepare = ::autoPrepare,
+            failed = true,
+            quick = false,
+            alive = { gen == generation }
+        )
+        trimSoon()
+        if (gen != generation) return
+        val chosen = picked.chosen
+        if (chosen != null && chosen != current) {
+            wlSwitchServer(s, prev, current, chosen, prev.probes, picked.candidates, prev.network, gen, failed = true, notify = s.wlNotify)
+        } else {
+            val now = System.currentTimeMillis()
+            WhitelistBypass.publish(
+                this,
+                prev.copy(
+                    running = false,
+                    at = now,
+                    next = if (delay > 0) now + delay else 0L,
+                    candidates = picked.candidates
+                )
+            )
+            later()
         }
         return
     }
@@ -234,7 +408,6 @@ private fun RynetService.wlRun(l: Live, gen: Int, why: WlWhy) {
     trimSoon()
     if (gen != generation) return
     val now = System.currentTimeMillis()
-    val delay = wlDelay(s) ?: 0L
     val held = why != WlWhy.Asked && SystemClock.elapsedRealtime() < wlHoldUntil
 
     Diag.event(
@@ -249,12 +422,59 @@ private fun RynetService.wlRun(l: Live, gen: Int, why: WlWhy) {
 
     when {
         mode == NetMode.Whitelist && !prev.active && !held -> {
-            wlActivate(s, prev, current, probes, netName, gen, notify = s.wlNotify)
+            val picked = WhitelistBypass.pickBestServer(
+                this,
+                s,
+                current = null,
+                service = autoService(),
+                prepare = ::autoPrepare,
+                quick = false,
+                alive = { gen == generation }
+            )
+            trimSoon()
+            if (gen != generation) return
+            val chosen = picked.chosen ?: pool.first()
+            wlActivate(s, prev, chosen, current, probes, picked.candidates, netName, gen, notify = s.wlNotify)
         }
 
         mode == NetMode.Free && prev.active -> {
-            WhitelistBypass.publish(this, prev.copy(probes = probes, network = netName, mode = mode, at = now))
-            wlDeactivate(s, prev.copy(probes = probes, network = netName, mode = mode, at = now), gen, notify = s.wlNotify)
+            val updated = prev.copy(probes = probes, network = netName, mode = mode, at = now)
+            WhitelistBypass.publish(this, updated)
+            wlDeactivate(s, updated, gen, notify = s.wlNotify)
+        }
+
+        prev.active && (pool.size > 1 || current !in pool) -> {
+            val poolCurrent = current.takeIf { it in pool }
+            val picked = WhitelistBypass.pickBestServer(
+                this,
+                s,
+                current = poolCurrent,
+                service = autoService(),
+                prepare = ::autoPrepare,
+                failed = false,
+                quick = false,
+                alive = { gen == generation }
+            )
+            trimSoon()
+            if (gen != generation) return
+            val chosen = picked.chosen ?: pool.first()
+            if (chosen != current && (!held || poolCurrent == null)) {
+                wlSwitchServer(s, prev, current, chosen, probes, picked.candidates, netName, gen, failed = false, notify = s.wlNotify)
+            } else {
+                WhitelistBypass.publish(
+                    this,
+                    prev.copy(
+                        running = false,
+                        mode = mode,
+                        at = now,
+                        next = if (delay > 0) now + delay else 0L,
+                        network = netName,
+                        probes = probes,
+                        candidates = picked.candidates
+                    )
+                )
+                later()
+            }
         }
 
         else -> {
@@ -277,16 +497,17 @@ private fun RynetService.wlRun(l: Live, gen: Int, why: WlWhy) {
 private fun RynetService.wlActivate(
     s: Settings,
     prev: WhitelistState,
+    wlServer: Selection,
     current: Selection,
     probes: List<Probe>,
+    candidates: List<WlCandidate>,
     netName: String,
     gen: Int,
     notify: Boolean
 ) {
-    val wlServer = s.wlServer() ?: return
     val now = System.currentTimeMillis()
     wlLastChainRules = WhitelistBypass.chainRules(s)
-    wlSnapshotActivate(s, prev, current, probes, netName, now)
+    wlSnapshotActivate(s, prev, wlServer, current, probes, candidates, netName, now)
     Diag.event(this, "wl", "state" to "activated", "saved" to current.profile, "to" to wlServer.profile, "chain" to (s.wlChainServer()?.profile ?: ""))
     main.post {
         if (gen != generation) return@post
@@ -295,6 +516,45 @@ private fun RynetService.wlActivate(
         Subs.select(this, wlServer)
         if (notify) runCatching { notifyWhitelist(true, wlServer, s.wlChainServer(), current) }
         connectInternal(wlServer)
+    }
+}
+
+private fun RynetService.wlSwitchServer(
+    s: Settings,
+    prev: WhitelistState,
+    from: Selection,
+    to: Selection,
+    probes: List<Probe>,
+    candidates: List<WlCandidate>,
+    netName: String,
+    gen: Int,
+    failed: Boolean,
+    notify: Boolean
+) {
+    val now = System.currentTimeMillis()
+    val delay = wlDelay(s) ?: 0L
+    wlLastChainRules = WhitelistBypass.chainRules(s)
+    WhitelistBypass.publish(
+        this,
+        prev.copy(
+            active = true,
+            running = false,
+            mode = NetMode.Whitelist,
+            at = now,
+            next = if (delay > 0) now + delay else 0L,
+            network = netName,
+            probes = probes,
+            candidates = candidates.ifEmpty { prev.candidates },
+            activeServer = to,
+            activeChainServer = s.wlChainServer()
+        )
+    )
+    Diag.event(this, "wl", "state" to "switched", "from" to from.profile, "to" to to.profile, "failed" to failed)
+    main.post {
+        if (gen != generation) return@post
+        Subs.select(this, to)
+        if (notify) runCatching { notifyWhitelistSwitch(from, to, candidates, failed) }
+        connectInternal(to)
     }
 }
 
@@ -355,6 +615,20 @@ internal fun RynetService.wlLook(startId: Int) {
             }.getOrElse {
                 Triple(prev.mode, prev.probes, prev.network)
             }
+            val candidates = if (s.wlServerList().size > 1) {
+                runCatching {
+                    WhitelistBypass.pickBestServer(
+                        this,
+                        s,
+                        current = null,
+                        service = autoService(),
+                        prepare = ::autoPrepare,
+                        quick = false
+                    ).candidates
+                }.getOrDefault(prev.candidates)
+            } else {
+                prev.candidates
+            }
             WhitelistBypass.publish(
                 this,
                 prev.copy(
@@ -364,7 +638,8 @@ internal fun RynetService.wlLook(startId: Int) {
                     at = System.currentTimeMillis(),
                     next = 0L,
                     network = netName,
-                    probes = probes
+                    probes = probes,
+                    candidates = candidates
                 )
             )
             trimSoon()
@@ -381,25 +656,30 @@ internal fun RynetService.wlLook(startId: Int) {
 
 internal fun RynetService.wlHandleSettings(s: Settings) {
     val prev = WhitelistBypass.load(this)
-    val wlServer = s.wlServer()
+    val pool = s.wlServerList()
     val rulesNow = WhitelistBypass.chainRules(s)
     val prevWasEnabled = wlWasEnabled
     val prevMode = wlLastMode
-    val prevServer = wlLastServer
+    val prevServers = wlLastServers
     wlWasEnabled = s.wlEnabled
     wlLastMode = s.wlMode
-    wlLastServer = wlServer
+    wlLastServers = pool
 
     when {
-        prev.active && (!s.wlEnabled || wlServer == null) -> {
+        prev.active && (!s.wlEnabled || pool.isEmpty()) -> {
             wlCheck(WlWhy.Settings)
         }
 
-        prev.active && (wlServer != prev.activeServer || s.wlChainServer() != prev.activeChainServer || rulesNow != wlLastChainRules) -> {
+        prev.active && (pool != prevServers || prev.activeServer !in pool) -> {
+            wlCheck(WlWhy.Settings)
+        }
+
+        prev.active && (s.wlChainServer() != prev.activeChainServer || rulesNow != wlLastChainRules) -> {
             wlLastChainRules = rulesNow
-            if (wlServer != null) {
-                Subs.select(this, wlServer)
-                connectInternal(wlServer)
+            val target = prev.activeServer?.takeIf { it in pool } ?: pool.firstOrNull()
+            if (target != null) {
+                Subs.select(this, target)
+                connectInternal(target)
             }
         }
 
@@ -407,7 +687,8 @@ internal fun RynetService.wlHandleSettings(s: Settings) {
             wlCheck(WlWhy.Settings)
         }
 
-        !prev.active && s.wlEnabled && wlServer != null && (s.wlMode == WhitelistBypassMode.Always || !prevWasEnabled || prevMode != s.wlMode || wlServer != prevServer) -> {
+        !prev.active && s.wlEnabled && pool.isNotEmpty() &&
+            (s.wlMode == WhitelistBypassMode.Always || !prevWasEnabled || prevMode != s.wlMode || pool != prevServers) -> {
             wlCheck(WlWhy.Settings)
         }
     }
@@ -493,6 +774,48 @@ internal fun RynetService.notifyWhitelist(
         val back = restoredName?.let { tr("Возврат на «$it».", "Restored \"$it\".") }.orEmpty()
         tr("Обычный интернет вернулся", "Open internet is back") to
             tr("Зарубежные сайты снова доступны напрямую. $back", "Foreign sites are reachable again. $back").trim()
+    }
+    val flags = PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+    val open = PendingIntent.getActivity(
+        this,
+        11,
+        SettingsActivity.intent(this, SettingsActivity.page(SettingsPage.Whitelist)).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
+        flags
+    )
+    val n = applySmallIcon(builder(AUTO), off = false)
+        .setContentTitle(title)
+        .setContentText(text)
+        .setStyle(Notification.BigTextStyle().bigText(text))
+        .setContentIntent(open)
+        .setAutoCancel(true)
+        .build()
+    nm.notify(WL_ID, n)
+}
+
+internal fun RynetService.notifyWhitelistSwitch(
+    from: Selection,
+    to: Selection,
+    candidates: List<WlCandidate>,
+    failed: Boolean
+) {
+    val nm = getSystemService(NotificationManager::class.java)
+    if (Build.VERSION.SDK_INT >= 26 && nm.getNotificationChannel(AUTO) == null) {
+        nm.createNotificationChannel(NotificationChannel(AUTO, tr("Автовыбор", "Auto select"), NotificationManager.IMPORTANCE_LOW))
+    }
+    val toName = wlSelectionLabel(to)
+    val fromName = wlSelectionLabel(from)
+    val toMs = candidates.firstOrNull { it.selection == to }?.ms?.takeIf { it >= 0 }
+        ?.let { tr(" ($it мс)", " ($it ms)") }.orEmpty()
+    val fromSlow = candidates.firstOrNull { it.selection == from }?.slow == true
+    val title = if (failed) {
+        tr("Сервер БС «$fromName» не отвечает", "Bypass server \"$fromName\" is down")
+    } else {
+        tr("Обход БС: переключён сервер", "Whitelist bypass switched server")
+    }
+    val text = when {
+        failed -> tr("Переключено на «$toName»$toMs.", "Switched to \"$toName\"$toMs.")
+        fromSlow -> tr("«$fromName» режет скорость — выбран «$toName»$toMs.", "\"$fromName\" is throttled — switched to \"$toName\"$toMs.")
+        else -> tr("«$toName»$toMs работает стабильнее «$fromName».", "\"$toName\"$toMs performs better than \"$fromName\".")
     }
     val flags = PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
     val open = PendingIntent.getActivity(

@@ -125,6 +125,11 @@ internal fun RynetService.checkHealth() {
     }
     Diag.event(this, "vpn", "state" to "dead", "error" to why)
     val wlActive = WhitelistBypass.isActive(this)
+    if (wlActive && settings.wlServerList().size > 1) {
+        lastAutoSwitch = SystemClock.elapsedRealtime()
+        wlCheck(RynetService.WlWhy.Failing)
+        return
+    }
     if (settings.autoSelect && !wlActive) {
         lastAutoSwitch = SystemClock.elapsedRealtime()
         autoCheck(AutoWhy.Dead, why)

@@ -24,7 +24,7 @@ object Backup {
                 "healthCheck", "healthSec", "healthNotify", "autoSwitch", "healthIdle",
                 "autoSelect", "autoFeature", "autoInterval", "reserveOnlyOnWhitelists",
                 "wlEnabled", "wlMode", "wlHome", "wlFree", "wlInterval", "wlNotify",
-                "wlServerSub", "wlServerProfile", "wlChainSub", "wlChainProfile",
+                "wlServerSub", "wlServerProfile", "wlServers", "wlChainSub", "wlChainProfile",
                 "wlChainSetIds", "wlChainRuleKeys", "wlChainSmartRu"
             )
         ),

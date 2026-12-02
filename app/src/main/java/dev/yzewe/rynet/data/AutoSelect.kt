@@ -118,9 +118,9 @@ object AutoSelect {
     private const val SWITCH_SHARE = 30
     private const val FREE_BYTES = 32 * 1024
     private const val FREE_MS = 1500L
-    private const val CARRY_MS = 3000
-    private const val CARRY_URL = "https://www.google.com/#body=$FREE_BYTES&within=$CARRY_MS"
-    private const val CARRY_ALT = "${Endpoints.SPEED_DOWN}$FREE_BYTES#body=$FREE_BYTES&within=$CARRY_MS"
+    internal const val CARRY_MS = 3000
+    internal const val CARRY_URL = "https://www.google.com/#body=$FREE_BYTES&within=$CARRY_MS"
+    internal const val CARRY_ALT = "${Endpoints.SPEED_DOWN}$FREE_BYTES#body=$FREE_BYTES&within=$CARRY_MS"
     private val SLOW = listOf("Слишком медленно", "Too slow")
     private const val LOSS_MS = 150
     private const val PIN_MS = 60
