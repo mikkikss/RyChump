@@ -61,8 +61,8 @@ internal fun AppIconImage(icon: AppIcon, size: Dp, modifier: Modifier = Modifier
 @Composable
 fun IconSheet(onDismiss: () -> Unit) {
     val ctx = LocalContext.current
-    val choices = listOf(AppIcon.Classic, AppIcon.ChumpyBlue, AppIcon.ChumpyDark)
-    val current = remember { AppIcon.current(ctx).takeIf { it in choices } ?: AppIcon.Classic }
+    val choices = listOf(AppIcon.RyChump, AppIcon.Classic, AppIcon.ChumpyBlue, AppIcon.ChumpyDark, AppIcon.Rynet)
+    val current = remember { AppIcon.current(ctx).takeIf { it in choices } ?: AppIcon.RyChump }
     var picked by remember { mutableStateOf(current) }
     var close by remember { mutableLongStateOf(0L) }
     AppSheet(

@@ -859,8 +859,9 @@ fun ChumpyAboutScreen(
                     modifier = Modifier.fillMaxSize(),
                 )
             } else {
+                val markRes = remember(ui.customIconEpoch) { AppIcon.mark(context) }
                 Icon(
-                    painter = painterResource(R.drawable.chumpy_ic_chumpy_mark),
+                    painter = painterResource(markRes),
                     contentDescription = null,
                     tint = MaterialTheme.colorScheme.onSecondaryContainer,
                     modifier = Modifier.size(64.dp),
@@ -1177,7 +1178,7 @@ private fun ChumpyIconVariantRow(
     onPickCustom: () -> Unit,
 ) {
     val variants = AppIcon.chumpyVariants
-    val chosen = if (selected in variants) selected else AppIcon.Classic
+    val chosen = if (selected in variants) selected else AppIcon.RyChump
     val customActive = useCustomIcon && customBitmap != null
     val title = tr("Иконка приложения", "App icon")
 
@@ -1649,17 +1650,23 @@ private fun IconVariantPreviewButton(
     val motion = MaterialTheme.motionScheme
     val sky = Color(0xFF6FACED)
     val night = Color(0xFF191919)
+    val ryChumpBg = Color(0xFF0E1520)
+    val ryNetBg = Color(0xFFF6D8CD)
     val surfaceHigh = colors.surfaceContainerHigh
     val background = when (variant) {
+        AppIcon.RyChump -> ryChumpBg
         AppIcon.Classic -> Color.White
         AppIcon.ChumpyBlue -> sky
         AppIcon.ChumpyThemed -> surfaceHigh
+        AppIcon.Rynet -> ryNetBg
         else -> night
     }
     val fgRes = when (variant) {
+        AppIcon.RyChump -> R.drawable.rychump_ic_launcher_foreground
         AppIcon.Classic -> R.drawable.chumpy_ic_launcher_foreground
         AppIcon.ChumpyBlue -> R.drawable.chumpy_ic_launcher_fg_inverted
         AppIcon.ChumpyThemed -> R.drawable.chumpy_ic_launcher_fg_themed
+        AppIcon.Rynet -> R.drawable.ic_launcher_fg
         else -> R.drawable.chumpy_ic_launcher_fg_dark
     }
     val interactionSource = remember { MutableInteractionSource() }

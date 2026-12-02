@@ -3,6 +3,7 @@ param(
     [string]$Version = "",
     [string]$Repo = "mikkikss/RyChump",
     [string]$CommitMessage = "",
+    [string]$CoAuthor = "Gemini <176961590+gemini-code-assist[bot]@users.noreply.github.com>",
     [string]$Notes = "",
     [string]$NotesFile = "",
     [switch]$SkipTests,
@@ -184,7 +185,11 @@ if ($pendingCommit) {
         $CommitMessage = "release: RyChump v$Version"
     }
     Write-Host "==> Committing: $CommitMessage" -ForegroundColor Cyan
-    Invoke-Git @("commit", "-m", $CommitMessage)
+    $commitArgs = @("commit", "-m", $CommitMessage)
+    if (-not [string]::IsNullOrWhiteSpace($CoAuthor) -and $CommitMessage -notmatch 'Co-authored-by:') {
+        $commitArgs += @("-m", "Co-authored-by: $CoAuthor")
+    }
+    Invoke-Git $commitArgs
 } else {
     Write-Host "==> Working tree already committed; nothing new to commit." -ForegroundColor Gray
 }

@@ -230,7 +230,7 @@ internal fun RynetService.applySmallIcon(b: Notification.Builder, off: Boolean =
             return b.setSmallIcon(android.graphics.drawable.Icon.createWithBitmap(mask))
         }
     }
-    return b.setSmallIcon(if (off) AppIcon.notifOff() else notifIcon())
+    return b.setSmallIcon(if (off) AppIcon.notifOff(this) else notifIcon())
 }
 
 internal fun RynetService.notification(connected: Boolean, blocked: Boolean = false, details: Details? = null): Notification {

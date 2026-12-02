@@ -102,6 +102,7 @@ import androidx.graphics.shapes.RoundedPolygon
 import androidx.graphics.shapes.star
 import androidx.graphics.shapes.toPath
 import dev.yzewe.rynet.R
+import dev.yzewe.rynet.data.AppIcon
 import dev.yzewe.rynet.data.HomeBg
 import dev.yzewe.rynet.data.Pings
 import dev.yzewe.rynet.data.Profile
@@ -435,7 +436,8 @@ private fun Bar(
                     modifier = Modifier.size(24.dp).clip(RoundedCornerShape(6.dp)),
                 )
             } else {
-                Icon(painterResource(R.drawable.chumpy_ic_tile_inverted), null, tint = look.icon, modifier = Modifier.size(24.dp))
+                val markRes = AppIcon.mark(androidx.compose.ui.platform.LocalContext.current)
+                Icon(painterResource(markRes), null, tint = look.icon, modifier = Modifier.size(24.dp))
             }
             if (brandTitle.isNotBlank()) {
                 Text(brandTitle, color = look.icon, fontSize = 22.sp, fontWeight = FontWeight.Medium, modifier = Modifier.padding(start = 6.dp))

@@ -2,9 +2,9 @@
 <layer-list xmlns:android="http://schemas.android.com/apk/res/android">
     <item>
         <shape android:shape="rectangle">
-            <solid android:color="@color/chumpy_ic_launcher_bg" />
+            <solid android:color="@color/rychump_ic_launcher_bg" />
             <size android:width="320dp" android:height="180dp" />
         </shape>
     </item>
-    <item android:drawable="@drawable/chumpy_ic_launcher_foreground" android:width="200dp" android:height="200dp" android:gravity="center" />
+    <item android:drawable="@drawable/rychump_ic_launcher_foreground" android:width="200dp" android:height="200dp" android:gravity="center" />
 </layer-list>

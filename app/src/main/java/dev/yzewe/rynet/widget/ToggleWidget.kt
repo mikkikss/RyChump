@@ -67,7 +67,7 @@ open class ToggleWidget : AppWidgetProvider() {
             if (customBmp != null) {
                 v.setImageViewBitmap(R.id.widget_icon, customBmp)
             } else {
-                v.setImageViewResource(R.id.widget_icon, if (on || busy) R.drawable.chumpy_ic_tile_inverted else R.drawable.chumpy_ic_tile_off)
+                v.setImageViewResource(R.id.widget_icon, if (on || busy) AppIcon.notif(ctx) else AppIcon.notifOff(ctx))
                 v.setInt(R.id.widget_icon, "setColorFilter", ctx.getColor(if (on) R.color.widget_badge_on_fg else R.color.widget_badge_off_fg))
             }
             val needsApp = !on && !busy && (Subs.selection(ctx) == null || dev.yzewe.rynet.vpn.RynetService.consent(ctx) != null)

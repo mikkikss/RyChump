@@ -16,10 +16,11 @@
 
 <p align="center">
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-GPL--3.0-blue.svg" alt="License: GPL-3.0"></a>
-  <img src="https://img.shields.io/badge/Version-1.0.0-brightgreen" alt="Version: 1.0.0">
+  <img src="https://img.shields.io/badge/Version-1.0.1-brightgreen" alt="Version: 1.0.1">
   <img src="https://img.shields.io/badge/Android-8.0%2B-3DDC84?logo=android&logoColor=white" alt="Android 8.0+">
   <img src="https://img.shields.io/badge/Core-ryNet%20v1.21.1%20(Rust)-6FACED" alt="Core: ryNet v1.21.1">
   <img src="https://img.shields.io/badge/UI-Material%203%20Expressive-9C27B0" alt="UI: Material 3 Expressive">
+  <img src="https://img.shields.io/badge/Creators-mikkikss%20%26%20Antigravity%20(Gemini)-8E75B2" alt="Creators: mikkikss & Google Antigravity (Gemini)">
   <img src="https://img.shields.io/badge/Package-io.github.mikkikss.rychump-informational" alt="Package ID">
   <a href="https://github.com/mikkikss/RyChump/releases"><img src="https://img.shields.io/badge/Download-Releases-success" alt="Releases"></a>
 </p>
@@ -58,7 +59,7 @@
 - **Единый список и настраиваемые подписи серверов** — вкладка «Серверы» по умолчанию объединяет все серверы в один общий список (без принудительного деления на «Основные», «Экзотику» и др., с переключателем в «Интерфейсе»), а подпись под серверами можно выбрать любую (`Из подписки`, `Протокол`, `Протокол и порт`, `Порт`, `Ничего`) без показа хостов/сайтов.
 - **Редактор всех надписей** — настройка названия приложения (по умолчанию `RyChump`), подзаголовка, режима приветствия (`По времени` с отдельными текстами для утра/дня/вечера/ночи, `Свой текст` или `Скрыть`) и текстов статусов (`Подключено`, `Не подключено`, `Подключение…`).
 - **Два стиля главного экрана (`RyChump / Chumpy ↔ ryNet`)** — переключение в один тап с выбором фона для стиля `ryNet` и настройкой чипов на главной (таймер, пинг, скорость `↓/↑`, потери, бренд).
-- **Своя иконка из галереи** — встроенные пресеты Chumpy (Светлая / Синяя / Тёмная / Тематическая) + отдельная кнопка `+` для загрузки своей картинки, автоматическая генерация альфа-силуэта для трея, шторки уведомлений и плитки быстрых настроек, а также отображение на главном экране, «О приложении» и в виджете.
+- **Фирменная иконка и выбор стиля** — по умолчанию используется эмблема **RyChump** (как на баннере), при желании переключается на пресеты **Chumpy** (4 варианта), оригинальное лого **ryNet** или любую свою картинку через отдельную кнопку `+` (с автогенерацией альфа-силуэта для трея, шторки уведомлений и плитки быстрых настроек, а также для «О приложении» и виджета).
 - **Отдельный «Флаг по IP выхода»** — вынесен прямо в «Интерфейс» и включён по умолчанию.
 
 ---

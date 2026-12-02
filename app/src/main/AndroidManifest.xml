@@ -32,8 +32,8 @@
         android:allowBackup="false"
         android:dataExtractionRules="@xml/data_extraction_rules"
         android:fullBackupContent="false"
-        android:icon="@mipmap/ic_launcher_chumpy"
-        android:roundIcon="@mipmap/ic_launcher_chumpy"
+        android:icon="@mipmap/ic_launcher_rychump"
+        android:roundIcon="@mipmap/ic_launcher_rychump"
         android:label="@string/app_name"
         android:localeConfig="@xml/locales_config"
         android:supportsRtl="true"
@@ -87,9 +87,33 @@
         <activity-alias
             android:name="dev.yzewe.rvpn.ui.MainActivity"
             android:targetActivity=".ui.HomeActivity"
-            android:icon="@mipmap/ic_launcher_chumpy"
-            android:roundIcon="@mipmap/ic_launcher_chumpy"
+            android:icon="@mipmap/ic_launcher_rychump"
+            android:roundIcon="@mipmap/ic_launcher_rychump"
             android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+        <activity-alias
+            android:name="dev.yzewe.rvpn.ui.IconChumpyLight"
+            android:targetActivity=".ui.HomeActivity"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/ic_launcher_chumpy"
+            android:roundIcon="@mipmap/ic_launcher_chumpy">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+        <activity-alias
+            android:name="dev.yzewe.rvpn.ui.IconRynet"
+            android:targetActivity=".ui.HomeActivity"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/ic_launcher_rynet"
+            android:roundIcon="@mipmap/ic_launcher_rynet">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
@@ -321,7 +345,7 @@
         <service
             android:name="dev.yzewe.rvpn.vpn.QuickTile"
             android:exported="true"
-            android:icon="@drawable/chumpy_ic_tile_off"
+            android:icon="@drawable/rychump_ic_tile_off"
             android:label="@string/app_name"
             android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
             <intent-filter>

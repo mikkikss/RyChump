@@ -16,10 +16,11 @@
 
 <p align="center">
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-GPL--3.0-blue.svg" alt="License: GPL-3.0"></a>
-  <img src="https://img.shields.io/badge/Version-1.0.0-brightgreen" alt="Version: 1.0.0">
+  <img src="https://img.shields.io/badge/Version-1.0.1-brightgreen" alt="Version: 1.0.1">
   <img src="https://img.shields.io/badge/Android-8.0%2B-3DDC84?logo=android&logoColor=white" alt="Android 8.0+">
   <img src="https://img.shields.io/badge/Core-ryNet%20v1.21.1%20(Rust)-6FACED" alt="Core: ryNet v1.21.1">
   <img src="https://img.shields.io/badge/UI-Material%203%20Expressive-9C27B0" alt="UI: Material 3 Expressive">
+  <img src="https://img.shields.io/badge/Creators-mikkikss%20%26%20Antigravity%20(Gemini)-8E75B2" alt="Creators: mikkikss & Google Antigravity (Gemini)">
   <img src="https://img.shields.io/badge/Package-io.github.mikkikss.rychump-informational" alt="Package ID">
   <a href="https://github.com/mikkikss/RyChump/releases"><img src="https://img.shields.io/badge/Download-Releases-success" alt="Releases"></a>
 </p>
@@ -58,7 +59,7 @@
 - **Unified Server List & Custom Captions** — defaults to combining all servers into one flat list (with a toggle in Interface settings) and lets you pick the server row caption (`From subscription`, `Protocol`, `Protocol & port`, `Port`, or `Nothing`) without exposing raw hostnames.
 - **Full Label & Greeting Editor** — customize app brand title (defaults to `RyChump`), About subtitle, Home headline mode (`By time of day` with custom morning/afternoon/evening/night strings, `Custom`, or `Hide`), and all connection status labels.
 - **Switchable Home Screen Style (`Chumpy ↔ ryNet`)** — toggle between the expressive Chumpy Home view and ryNet's grain-orb Home view with individual Home chip toggles (timer, ping, live speed `↓/↑`, loss, brand).
-- **Custom Icon Image Support** — choose from built-in Chumpy icon variants or upload your own image via a dedicated `+` button, with automatic alpha-mask generation for the status bar tray & Quick Settings tile, plus Home, About, notification, and widget support.
+- **Signature Icon & Multi-Style Switcher** — defaults to the **RyChump** emblem (matching the banner) and lets you switch to **Chumpy** (4 variants), the original **ryNet** logo, or a custom gallery image via the `+` button, with automatic alpha-mask generation for the status bar tray & Quick Settings tile plus Home, About, notification, and widget support.
 - **Standalone "Flag by exit IP"** — exposed directly in Interface settings and enabled by default.
 
 ---

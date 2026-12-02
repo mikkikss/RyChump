@@ -78,7 +78,7 @@ open class QuickTile : TileService() {
         } else {
             android.graphics.drawable.Icon.createWithResource(
                 this,
-                if (active) AppIcon.notif(this) else AppIcon.notifOff()
+                if (active) AppIcon.notif(this) else AppIcon.notifOff(this)
             )
         }
         tile.label = ChumpyUiStore.current(this).appBrandTitle.trim().ifEmpty { getString(R.string.app_name) }

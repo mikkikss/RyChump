@@ -419,12 +419,17 @@ class ChumpyUiSmokeTest {
     @Test
     fun appIconsUseChumpyTileDrawables() {
         val ctx = ApplicationProvider.getApplicationContext<Context>()
+        assertEquals(AppIcon.RyChump, AppIcon.current(ctx))
+        assertEquals(dev.yzewe.rynet.R.mipmap.ic_launcher_rychump, AppIcon.RyChump.res)
+        assertEquals(dev.yzewe.rynet.R.drawable.rychump_ic_tile_on, AppIcon.RyChump.notif)
+        assertEquals(dev.yzewe.rynet.R.drawable.rychump_ic_tile_off, AppIcon.notifOff())
+        assertEquals(dev.yzewe.rynet.R.drawable.rychump_ic_tile_on, AppIcon.notif(ctx))
         assertEquals(dev.yzewe.rynet.R.mipmap.ic_launcher_chumpy, AppIcon.Classic.res)
         assertEquals(dev.yzewe.rynet.R.drawable.chumpy_ic_tile_on, AppIcon.Classic.notif)
         assertEquals(dev.yzewe.rynet.R.drawable.chumpy_ic_tile_inverted, AppIcon.ChumpyBlue.notif)
         assertEquals(dev.yzewe.rynet.R.drawable.chumpy_ic_tile_inverted, AppIcon.ChumpyDark.notif)
-        assertEquals(dev.yzewe.rynet.R.drawable.chumpy_ic_tile_off, AppIcon.notifOff())
-        assertEquals(dev.yzewe.rynet.R.drawable.chumpy_ic_tile_on, AppIcon.notif(ctx))
+        assertEquals(dev.yzewe.rynet.R.mipmap.ic_launcher_rynet, AppIcon.Rynet.res)
+        assertEquals(dev.yzewe.rynet.R.drawable.ic_notif_rynet, AppIcon.Rynet.notif)
     }
 
     @Test

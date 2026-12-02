@@ -23,7 +23,7 @@
             android:layout_height="24dp"
             android:layout_gravity="center"
             android:contentDescription="@null"
-            android:src="@drawable/chumpy_ic_tile_off" />
+            android:src="@drawable/rychump_ic_tile_off" />
     </FrameLayout>
 
     <LinearLayout
