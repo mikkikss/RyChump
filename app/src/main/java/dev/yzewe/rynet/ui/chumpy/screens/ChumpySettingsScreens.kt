@@ -364,8 +364,8 @@ fun ChumpyInterfaceScreen(
         SettingsGroup(
             {
                 ToggleRow(
-                    title = tr("Все серверы одним списком", "All servers in one list"),
-                    supporting = tr("Не делить на «Основные», «Экзотику» и другие группы", "Don't split into groups from the subscription"),
+                    title = tr("Не делить на группы", "Don't split into groups"),
+                    supporting = tr("Показывать все серверы одним общим списком", "Show all servers in a single list"),
                     icon = R.drawable.chumpy_ic_public,
                     checked = settings.view == ServerView.Single,
                     onChange = { single ->

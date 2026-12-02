@@ -313,7 +313,7 @@ class ChumpyUiSmokeTest {
         rule.onNodeWithText("Обои").assertIsDisplayed()
         rule.onNodeWithText("Стиль главного экрана").assertExists()
         rule.onNodeWithText("Надписи и приветствия").assertExists()
-        rule.onNodeWithText("Все серверы одним списком").assertExists()
+        rule.onNodeWithText("Не делить на группы").assertExists()
         rule.onNodeWithText("Подпись под серверами").assertExists()
         rule.onNodeWithText("Флаг по IP выхода").assertExists()
     }
