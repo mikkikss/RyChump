@@ -42,6 +42,17 @@ function Require-Tool([string]$Name) {
     return $cmd.Source
 }
 
+function Test-Native([scriptblock]$Block) {
+    $prev = $ErrorActionPreference
+    $ErrorActionPreference = "Continue"
+    try {
+        & $Block 2>&1 | Out-Null
+        return ($LASTEXITCODE -eq 0)
+    } finally {
+        $ErrorActionPreference = $prev
+    }
+}
+
 $null = Require-Tool "git"
 $null = Require-Tool "gh"
 
@@ -59,8 +70,7 @@ if ([string]::IsNullOrWhiteSpace($Version)) {
 Write-Host "==> Publishing RyChump v$Version to github.com/$Repo" -ForegroundColor Cyan
 
 # Check GitHub CLI authentication.
-gh auth status 2>&1 | Out-Null
-if ($LASTEXITCODE -ne 0) {
+if (-not (Test-Native { gh auth status })) {
     throw "GitHub CLI is not authenticated. Run: gh auth login --hostname github.com --git-protocol https --web"
 }
 
@@ -141,17 +151,29 @@ if ([string]::IsNullOrWhiteSpace($userName) -or [string]::IsNullOrWhiteSpace($us
     }
 }
 
+function Invoke-Git([string[]]$GitArgs) {
+    $prev = $ErrorActionPreference
+    $ErrorActionPreference = "Continue"
+    try {
+        & git @GitArgs
+        if ($LASTEXITCODE -ne 0) {
+            throw "git $($GitArgs -join ' ') failed with exit code $LASTEXITCODE"
+        }
+    } finally {
+        $ErrorActionPreference = $prev
+    }
+}
+
 # Stage everything respected by .gitignore and enforce secret/binary guard.
 Write-Host "==> Staging files and verifying .gitignore safety..." -ForegroundColor Cyan
-git add -A
-if ($LASTEXITCODE -ne 0) { throw "git add failed." }
+Invoke-Git @("add", "-A")
 
 $forbiddenPattern = '(\.keystore$|\.jks$|(^|/)keystore\.properties$|(^|/)local\.properties$|\.apk$|\.aab$|\.so$)'
 $staged = @(git diff --cached --name-only)
 $tracked = @(git ls-files)
 $violations = @($staged + $tracked | Sort-Object -Unique | Where-Object { $_ -match $forbiddenPattern })
 if ($violations.Count -gt 0) {
-    git reset HEAD -- $violations 2>$null | Out-Null
+    Invoke-Git (@("reset", "HEAD", "--") + $violations)
     throw "ABORTED: Forbidden files matched git index:`n$($violations -join "`n")"
 }
 
@@ -162,8 +184,7 @@ if ($pendingCommit) {
         $CommitMessage = "release: RyChump v$Version"
     }
     Write-Host "==> Committing: $CommitMessage" -ForegroundColor Cyan
-    git commit -m $CommitMessage
-    if ($LASTEXITCODE -ne 0) { throw "git commit failed." }
+    Invoke-Git @("commit", "-m", $CommitMessage)
 } else {
     Write-Host "==> Working tree already committed; nothing new to commit." -ForegroundColor Gray
 }
@@ -171,37 +192,44 @@ if ($pendingCommit) {
 # Ensure current branch is named main.
 $currentBranch = (git branch --show-current).Trim()
 if ($currentBranch -ne "main") {
-    git branch -M main
+    Invoke-Git @("branch", "-M", "main")
 }
 
 # Create or push to GitHub repository.
-$repoExists = $false
-gh repo view $Repo 2>&1 | Out-Null
-if ($LASTEXITCODE -eq 0) {
-    $repoExists = $true
-}
+$repoExists = Test-Native { gh repo view $Repo }
 
 if (-not $repoExists) {
     Write-Host "==> Creating public GitHub repository $Repo and pushing main..." -ForegroundColor Cyan
-    gh repo create $Repo --public --source=. --remote=origin `
-        --description "RyChump — Native ryNet Rust core wrapped in Material 3 Expressive UI inspired by Chumpy" `
-        --push
-    if ($LASTEXITCODE -ne 0) { throw "gh repo create failed." }
+    $prev = $ErrorActionPreference
+    $ErrorActionPreference = "Continue"
+    try {
+        gh repo create $Repo --public --source=. --remote=origin `
+            --description "RyChump — Native ryNet Rust core wrapped in Material 3 Expressive UI inspired by Chumpy" `
+            --push
+        if ($LASTEXITCODE -ne 0) { throw "gh repo create failed." }
 
-    Write-Host "==> Adding repository topics..." -ForegroundColor Cyan
-    gh repo edit $Repo `
-        --add-topic "android,vpn,xray,vless,rynet,chumpy,material-3,jetpack-compose"
+        Write-Host "==> Adding repository topics..." -ForegroundColor Cyan
+        gh repo edit $Repo `
+            --add-topic "android,vpn,xray,vless,rynet,chumpy,material-3,jetpack-compose"
+    } finally {
+        $ErrorActionPreference = $prev
+    }
 } else {
     $remoteUrl = "https://github.com/$Repo.git"
-    $existingOrigin = (git remote get-url origin 2>$null)
-    if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($existingOrigin)) {
-        git remote add origin $remoteUrl
-    } elseif ($existingOrigin.Trim() -ne $remoteUrl) {
-        git remote set-url origin $remoteUrl
+    $prev = $ErrorActionPreference
+    $ErrorActionPreference = "Continue"
+    try {
+        $existingOrigin = (git remote get-url origin 2>$null)
+        if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($existingOrigin)) {
+            Invoke-Git @("remote", "add", "origin", $remoteUrl)
+        } elseif ($existingOrigin.Trim() -ne $remoteUrl) {
+            Invoke-Git @("remote", "set-url", "origin", $remoteUrl)
+        }
+        Write-Host "==> Pushing main to origin ($Repo)..." -ForegroundColor Cyan
+        Invoke-Git @("push", "-u", "origin", "main")
+    } finally {
+        $ErrorActionPreference = $prev
     }
-    Write-Host "==> Pushing main to origin ($Repo)..." -ForegroundColor Cyan
-    git push -u origin main
-    if ($LASTEXITCODE -ne 0) { throw "git push failed." }
 }
 
 # Create or update GitHub Release with signed APK.
@@ -223,17 +251,23 @@ if (-not $CodeOnly) {
         $fullNotes = $baseNotes.TrimEnd() + "`n`n### Checksums (SHA-256)`n``````text`n$sha256  $apkName`n``````"
         [System.IO.File]::WriteAllText($tempNotes, $fullNotes, [System.Text.UTF8Encoding]::new($false))
 
-        gh release view $tag --repo $Repo 2>&1 | Out-Null
-        if ($LASTEXITCODE -eq 0) {
-            Write-Host "==> Updating existing release $tag..." -ForegroundColor Cyan
-            gh release upload $tag $apkPath --repo $Repo --clobber
-            if ($LASTEXITCODE -ne 0) { throw "gh release upload failed." }
-            gh release edit $tag --repo $Repo --title "RyChump $tag" --notes-file $tempNotes
-            if ($LASTEXITCODE -ne 0) { throw "gh release edit failed." }
-        } else {
-            Write-Host "==> Creating release $tag and uploading $apkName..." -ForegroundColor Cyan
-            gh release create $tag $apkPath --repo $Repo --title "RyChump $tag" --notes-file $tempNotes
-            if ($LASTEXITCODE -ne 0) { throw "gh release create failed." }
+        $releaseExists = Test-Native { gh release view $tag --repo $Repo }
+        $prev = $ErrorActionPreference
+        $ErrorActionPreference = "Continue"
+        try {
+            if ($releaseExists) {
+                Write-Host "==> Updating existing release $tag..." -ForegroundColor Cyan
+                gh release upload $tag $apkPath --repo $Repo --clobber
+                if ($LASTEXITCODE -ne 0) { throw "gh release upload failed." }
+                gh release edit $tag --repo $Repo --title "RyChump $tag" --notes-file $tempNotes
+                if ($LASTEXITCODE -ne 0) { throw "gh release edit failed." }
+            } else {
+                Write-Host "==> Creating release $tag and uploading $apkName..." -ForegroundColor Cyan
+                gh release create $tag $apkPath --repo $Repo --title "RyChump $tag" --notes-file $tempNotes
+                if ($LASTEXITCODE -ne 0) { throw "gh release create failed." }
+            }
+        } finally {
+            $ErrorActionPreference = $prev
         }
     } finally {
         Remove-Item $tempNotes -ErrorAction SilentlyContinue

@@ -86,7 +86,7 @@
 
 Для автоматической сборки, проверки и публикации нового релиза на GitHub (через `git` и `gh`):
 ```powershell
-.\scripts\publish.ps1
+powershell -ExecutionPolicy Bypass -File .\scripts\publish.ps1
 ```
 
 ---

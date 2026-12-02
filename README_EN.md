@@ -86,7 +86,7 @@ Requires **JDK 21** and **Android SDK** (`compileSdk 37`). Native Rust libraries
 
 To automate testing, release APK signing, Git push, and GitHub Release publishing via `git` and `gh`:
 ```powershell
-.\scripts\publish.ps1
+powershell -ExecutionPolicy Bypass -File .\scripts\publish.ps1
 ```
 
 ---
