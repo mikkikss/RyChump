@@ -64,6 +64,21 @@
 
 ---
 
+## Architecture & Languages
+
+This repository contains the **complete source code** for both the native Rust core (`core/` from `yzewe/ryNet v1.21.1`) and the Android Kotlin app including the ported Chumpy Material 3 Expressive UI (`app/src/main/java/dev/yzewe/rynet/ui/chumpy/`).
+
+| Language | Share | Size | Scope |
+| :--- | :---: | :---: | :--- |
+| **Rust** | **~57.4%** | ~2.77 MB | `core/` (`yzewe/ryNet v1.21.1`) — native VPN core `librynet.so` (`VLESS`, `VMess`, `Trojan`, `Shadowsocks`, `Hysteria2`, TUN, routing) |
+| **Kotlin** | **~42.2%** | ~2.04 MB | `app/` (193 `.kt` + 3 `.kts` files) — `ryNet` Android engine (~1.50 MB) and ported `Chumpy` UI sources (`ui/chumpy/`, 36 files, ~542 KB) |
+| **PowerShell** | **~0.2%** | ~11 KB | `scripts/publish.ps1` — automated testing, release APK signing, Git push, and GitHub Release publishing |
+| **Shell / C / Go** | **~0.1%** | ~4.8 KB | `core/build-android.sh` and small native build/FFI helpers |
+
+*(Non-code assets such as XML drawables/resources, `.webp` flags, `.ttf` Inter fonts, and `.png` showcase images are excluded from programming language shares.)*
+
+---
+
 ## Installation
 
 1. Download the latest signed `RyChump-*.apk` from [**Releases**](https://github.com/mikkikss/RyChump/releases).
@@ -74,9 +89,9 @@
 
 ## Building from Source
 
-Requires **JDK 21** and **Android SDK** (`compileSdk 37`). Native Rust libraries are excluded from Git and can be built from `yzewe/ryNet` tag `v1.21.1` (`core/`):
+Requires **JDK 21** and **Android SDK** (`compileSdk 37`). The full Rust core sources are bundled right inside [`core/`](core) (from `yzewe/ryNet` tag `v1.21.1`):
 
-1. Build `librynet.so` from [`yzewe/ryNet` `v1.21.1`](https://github.com/yzewe/ryNet/tree/v1.21.1/core) and place them at:
+1. With **Rust** and **Android NDK** installed, Gradle automatically builds `librynet.so` from `core/` during compilation (pass `-PrebuildCore` to force a rebuild). Alternatively, place prebuilt `librynet.so` libraries at:
    - `app/src/main/jniLibs/arm64-v8a/librynet.so`
    - `app/src/main/jniLibs/armeabi-v7a/librynet.so`
 2. Build the release APK:

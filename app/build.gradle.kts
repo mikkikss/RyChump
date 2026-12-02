@@ -138,7 +138,7 @@ val buildCore by tasks.registering(Exec::class) {
     group = "build"
     description = "Build the Rust core for $coreAbi"
     enabled = hasProperty("rebuildCore") || !file("src/main/jniLibs/arm64-v8a/librynet.so").exists()
-    val core = rootProject.projectDir.resolve("../core")
+    val core = rootProject.projectDir.resolve("core")
     workingDir = core
     commandLine("bash", core.resolve("build-android.sh").absolutePath, projectDir.resolve("src/main/jniLibs").absolutePath, coreAbi)
     environment("API", coreApi.toString())

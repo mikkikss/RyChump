@@ -64,6 +64,21 @@
 
 ---
 
+## Архитектура и языки
+
+В репозиторий включены **все исходники проекта** — как нативное Rust-ядро (`core/` из `yzewe/ryNet v1.21.1`), так и Android-клиент на Kotlin с портированным Material 3 Expressive интерфейсом Chumpy (`app/src/main/java/dev/yzewe/rynet/ui/chumpy/`).
+
+| Язык | Доля кода | Объём | Где находится и за что отвечает |
+| :--- | :---: | :---: | :--- |
+| **Rust** | **~57.4%** | ~2.77 МБ | `core/` (`yzewe/ryNet v1.21.1`) — нативное VPN-ядро `librynet.so` (`VLESS`, `VMess`, `Trojan`, `Shadowsocks`, `Hysteria2`, TUN, маршрутизация) |
+| **Kotlin** | **~42.2%** | ~2.04 МБ | `app/` (193 `.kt` + 3 `.kts` файла) — логика `ryNet` (~1.50 МБ) и портированный интерфейс в стиле `Chumpy` (`ui/chumpy/`, 36 файлов, ~542 КБ) |
+| **PowerShell** | **~0.2%** | ~11 КБ | `scripts/publish.ps1` — автоматизация тестов, сборки APK, подписи и публикации релизов на GitHub |
+| **Shell / C / Go** | **~0.1%** | ~4.8 КБ | `core/build-android.sh` и вспомогательные обвязки сборки ядра |
+
+*(Ресурсы Android — XML-векторы, флаги `.webp`, шрифты Inter `.ttf` и баннеры `.png` — не входят в статистику языков программирования.)*
+
+---
+
 ## Установка
 
 1. Скачай готовый подписанный `RyChump-*.apk` со страницы [**Releases**](https://github.com/mikkikss/RyChump/releases).
@@ -74,9 +89,9 @@
 
 ## Сборка из исходников
 
-Для сборки понадобятся **JDK 21** и **Android SDK** (`compileSdk 37`). Нативное Rust-ядро `librynet.so` не хранится в Git — его нужно собрать или взять из соответствующего тега `yzewe/ryNet` (`v1.21.1`) для Compliance с GPL-3.0:
+Для сборки понадобятся **JDK 21** и **Android SDK** (`compileSdk 37`). Исходники нативного Rust-ядра уже лежат прямо в папке [`core/`](core) (версия `yzewe/ryNet` `v1.21.1`):
 
-1. Склонируй ядро `core/` из [`yzewe/ryNet`](https://github.com/yzewe/ryNet/tree/v1.21.1/core) (тег `v1.21.1`) и помести собранные библиотеки `librynet.so` в:
+1. Если установлены **Rust** и **Android NDK**, Gradle автоматически соберёт `librynet.so` из `core/` во время сборки (при необходимости пересобрать принудительно — добавь `-PrebuildCore`). Либо положи готовые `librynet.so` в:
    - `app/src/main/jniLibs/arm64-v8a/librynet.so`
    - `app/src/main/jniLibs/armeabi-v7a/librynet.so`
 2. Собери релизный APK:

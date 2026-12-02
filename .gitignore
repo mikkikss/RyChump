@@ -12,3 +12,4 @@ keystore.properties
 *.hprof
 *.log
 app/src/main/jniLibs/
+core/target/
