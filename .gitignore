@@ -13,4 +13,3 @@ keystore.properties
 *.log
 app/src/main/jniLibs/
 core/target/
-desktop-qt/build/

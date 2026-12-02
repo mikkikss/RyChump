@@ -21,12 +21,12 @@ use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken}
 
 pub const V6: (Ipv6Addr, Ipv6Addr) =
     (Ipv6Addr::new(0xfd00, 0x7279, 0x6e65, 0x7400, 0, 0, 0, 1), Ipv6Addr::new(0xfd00, 0x7279, 0x6e65, 0x7400, 0, 0, 0, 2));
-pub const NAME: &str = "RyChump";
+pub const NAME: &str = "ryNet";
 pub const V4: (Ipv4Addr, Ipv4Addr) = (Ipv4Addr::new(172, 19, 0, 1), Ipv4Addr::new(172, 19, 0, 2));
-const GUID: u128 = 0x8f54_a31b_9c2e_4d7a_9b0e_3e7b_1c9d_4a52;
+const GUID: u128 = 0x6d3c_f723_5e4d_4f5f_b44d_fb1f_5669_dc87;
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-const FIREWALL_RULE: &str = "RyChump core";
-const IPV6_BLOCK: &str = "RyChump IPv4 only";
+const FIREWALL_RULE: &str = "ryNet core";
+const IPV6_BLOCK: &str = "ryNet IPv4 only";
 static IPV4_ONLY: AtomicBool = AtomicBool::new(false);
 static IPV6_BLOCKED: Mutex<Option<FilterSession>> = Mutex::new(None);
 static DNS_GUARD: Mutex<Option<FilterSession>> = Mutex::new(None);
@@ -35,7 +35,7 @@ static DNS_GUARD: Mutex<Option<FilterSession>> = Mutex::new(None);
 mod dns_guard;
 use dns_guard::FilterSession;
 
-const NRPT_COMMENT: &str = "RyChump";
+const NRPT_COMMENT: &str = "ryNet";
 static NRPT: AtomicBool = AtomicBool::new(false);
 
 static PHYS_V4: AtomicU32 = AtomicU32::new(0);
@@ -583,7 +583,7 @@ pub fn system_dns() -> Vec<IpAddr> {
 
 pub fn single_instance() {
     use windows_sys::Win32::System::Threading::{CreateMutexW, WaitForSingleObject};
-    let name: Vec<u16> = "Global\\RyChumpCore".encode_utf16().chain([0]).collect();
+    let name: Vec<u16> = "Global\\ryNetCore".encode_utf16().chain([0]).collect();
     let h = unsafe { CreateMutexW(std::ptr::null(), 0, name.as_ptr()) };
     if h.is_null() {
         return;
@@ -800,8 +800,8 @@ fn create_adapter(w: &wintun::Wintun) -> Result<Arc<wintun::Adapter>, String> {
     let (kind, why) = last;
     let hint = match kind {
         AdapterError::Exists => rv_core::lang::t(
-            "адаптер RyChump уже существует и не удаляется: перезапустите приложение или удалите его в диспетчере устройств",
-            "the RyChump adapter already exists and can't be removed: restart the app or delete it in Device Manager",
+            "адаптер ryNet уже существует и не удаляется: перезапустите приложение или удалите его в диспетчере устройств",
+            "the ryNet adapter already exists and can't be removed: restart the app or delete it in Device Manager",
         ),
         AdapterError::QueryTimeout => rv_core::lang::t(
             "драйвер не ответил вовремя: подождите минуту и повторите, при повторе перезагрузите компьютер",

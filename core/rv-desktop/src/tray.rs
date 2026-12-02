@@ -30,7 +30,7 @@ impl State {
     }
     #[cfg(windows)]
     fn tooltip(&self) -> String {
-        if self.server.is_empty() { format!("RyChump — {}", self.title) } else { format!("RyChump — {}\n{}", self.title, self.server) }
+        if self.server.is_empty() { format!("ryNet — {}", self.title) } else { format!("ryNet — {}\n{}", self.title, self.server) }
     }
 }
 
@@ -107,10 +107,10 @@ mod imp {
 
     impl ksni::Tray for Tray {
         fn id(&self) -> String {
-            "rychump".into()
+            "rynet".into()
         }
         fn title(&self) -> String {
-            "RyChump".into()
+            "ryNet".into()
         }
         fn category(&self) -> ksni::Category {
             ksni::Category::Communications
@@ -307,7 +307,7 @@ mod imp {
                 AppendMenuW(m, MF_POPUP, sub as usize, label.as_ptr());
             }
             AppendMenuW(m, MF_SEPARATOR, 0, std::ptr::null());
-            let open = wide(rv_core::lang::t("Открыть RyChump", "Open RyChump"));
+            let open = wide(rv_core::lang::t("Открыть ryNet", "Open ryNet"));
             AppendMenuW(m, MF_STRING, ID_OPEN, open.as_ptr());
             let quit = wide(rv_core::lang::t("Выход", "Quit"));
             AppendMenuW(m, MF_STRING, ID_QUIT, quit.as_ptr());
@@ -390,7 +390,7 @@ mod imp {
         *STATE.lock().unwrap_or_else(|e| e.into_inner()) = Some(state.clone());
         unsafe {
             dark_menus();
-            let class = wide("RyChumpTray");
+            let class = wide("ryNetTray");
             let wc = WNDCLASSW {
                 lpfnWndProc: Some(proc),
                 hInstance: GetModuleHandleW(std::ptr::null()),

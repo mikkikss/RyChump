@@ -2,22 +2,12 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
-static HOME_OVERRIDE: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
-
-pub fn set_home(path: PathBuf) {
-    let _ = HOME_OVERRIDE.set(path);
-}
-
 fn home() -> PathBuf {
     std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).map(PathBuf::from).unwrap_or_else(|| PathBuf::from("."))
 }
 
 fn portable() -> Option<PathBuf> {
-    HOME_OVERRIDE
-        .get()
-        .cloned()
-        .or_else(|| std::env::var_os("RYNET_HOME").map(PathBuf::from))
-        .filter(|p| !p.as_os_str().is_empty())
+    std::env::var_os("RYNET_HOME").map(PathBuf::from).filter(|p| !p.as_os_str().is_empty())
 }
 
 pub fn config_dir() -> PathBuf {
