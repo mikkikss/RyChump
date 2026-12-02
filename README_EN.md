@@ -18,6 +18,7 @@
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-GPL--3.0-blue.svg" alt="License: GPL-3.0"></a>
   <img src="https://img.shields.io/badge/Version-1.0.3-brightgreen" alt="Version: 1.0.3">
   <img src="https://img.shields.io/badge/Android-8.0%2B-3DDC84?logo=android&logoColor=white" alt="Android 8.0+">
+  <img src="https://img.shields.io/badge/Windows-10%2F11%20x64-0078D4?logo=windows&logoColor=white" alt="Windows 10/11 x64">
   <img src="https://img.shields.io/badge/Core-ryNet%20v1.21.1%20(Rust)-6FACED" alt="Core: ryNet v1.21.1">
   <img src="https://img.shields.io/badge/UI-Material%203%20Expressive-9C27B0" alt="UI: Material 3 Expressive">
   <img src="https://img.shields.io/badge/Creators-mikkikss%20%26%20Antigravity%20(Gemini)-8E75B2" alt="Creators: mikkikss & Google Antigravity (Gemini)">
@@ -66,7 +67,10 @@
 
 ## Architecture & Languages
 
-This repository contains the **complete source code** for both the native Rust core (`core/` from `yzewe/ryNet v1.21.1`) and the Android Kotlin app including the ported Chumpy Material 3 Expressive UI (`app/src/main/java/dev/yzewe/rynet/ui/chumpy/`).
+This repository contains the **complete source code** for the native Rust core (`core/` from `yzewe/ryNet v1.21.1`), the Android Kotlin client (`app/`), and the native Windows C++ / Qt 6 / QML desktop client styled after Chumpy (`desktop-qt/`):
+
+- **Android (`app/`)** — Material 3 Expressive UI inspired by Chumpy + `librynet.so`.
+- **Windows (`desktop-qt/`)** — Qt 6 Quick / QML client (`RyChump.exe` + `rynet-core.exe` + `wintun.dll`) featuring the expressive Chumpy Home (`WavyConnectButton`, time-of-day greeting, live throughput `↓ / ↑`, `Chumpy ↔ ryNet` toggle), live wallpapers (static images & animated GIF), dedicated `Statistics` graph tab, Inter font, isolated `%APPDATA%\RyChump` storage, and automated GitHub Actions builds.
 
 | Language | Share | Size | Scope |
 | :--- | :---: | :---: | :--- |

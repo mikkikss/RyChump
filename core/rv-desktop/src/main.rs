@@ -80,6 +80,14 @@ fn load_plugins() {
 }
 
 fn main() {
+    let mut args = std::env::args().skip(1);
+    while let Some(arg) = args.next() {
+        if arg == "--home"
+            && let Some(dir) = args.next()
+        {
+            store::set_home(std::path::PathBuf::from(dir));
+        }
+    }
     rv_desktop::set_emit(emit);
     rv_core::lang::set_english(std::env::var("RYNET_LANG").is_ok_and(|v| v == "en"));
     if std::env::args().any(|a| a == "--tray") {

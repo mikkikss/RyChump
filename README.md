@@ -18,6 +18,7 @@
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-GPL--3.0-blue.svg" alt="License: GPL-3.0"></a>
   <img src="https://img.shields.io/badge/Version-1.0.3-brightgreen" alt="Version: 1.0.3">
   <img src="https://img.shields.io/badge/Android-8.0%2B-3DDC84?logo=android&logoColor=white" alt="Android 8.0+">
+  <img src="https://img.shields.io/badge/Windows-10%2F11%20x64-0078D4?logo=windows&logoColor=white" alt="Windows 10/11 x64">
   <img src="https://img.shields.io/badge/Core-ryNet%20v1.21.1%20(Rust)-6FACED" alt="Core: ryNet v1.21.1">
   <img src="https://img.shields.io/badge/UI-Material%203%20Expressive-9C27B0" alt="UI: Material 3 Expressive">
   <img src="https://img.shields.io/badge/Creators-mikkikss%20%26%20Antigravity%20(Gemini)-8E75B2" alt="Creators: mikkikss & Google Antigravity (Gemini)">
@@ -66,7 +67,10 @@
 
 ## Архитектура и языки
 
-В репозиторий включены **все исходники проекта** — как нативное Rust-ядро (`core/` из `yzewe/ryNet v1.21.1`), так и Android-клиент на Kotlin с портированным Material 3 Expressive интерфейсом Chumpy (`app/src/main/java/dev/yzewe/rynet/ui/chumpy/`).
+В репозиторий включены **все исходники проекта** — нативное Rust-ядро (`core/` из `yzewe/ryNet v1.21.1`), Android-клиент на Kotlin с интерфейсом Material 3 Expressive (`app/`) и нативный Windows-клиент на C++ / Qt 6 / QML в стиле Chumpy (`desktop-qt/`):
+
+- **Android (`app/`)** — Material 3 Expressive UI в стиле Chumpy + `librynet.so`.
+- **Windows (`desktop-qt/`)** — Qt 6 Quick / QML клиент (`RyChump.exe` + `rynet-core.exe` + `wintun.dll`) с главным экраном Chumpy (`WavyConnectButton`, приветствие, живая скорость `↓ / ↑`, выбор стиля `Chumpy ↔ ryNet`), живыми обоями (фото и GIF), вкладкой графиков `Статистика`, шрифтом Inter, отдельным каталогом настроек `%APPDATA%\RyChump` и автосборкой через GitHub Actions.
 
 | Язык | Доля кода | Объём | Где находится и за что отвечает |
 | :--- | :---: | :---: | :--- |
