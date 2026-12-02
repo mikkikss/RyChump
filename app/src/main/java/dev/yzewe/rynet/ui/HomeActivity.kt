@@ -78,6 +78,7 @@ import dev.yzewe.rynet.data.ThemeMode
 import dev.yzewe.rynet.data.TvLink
 import dev.yzewe.rynet.data.Usage
 import dev.yzewe.rynet.data.VpnState
+import dev.yzewe.rynet.data.WhitelistBypass
 import dev.yzewe.rynet.data.byRemarks
 import dev.yzewe.rynet.plural
 import dev.yzewe.rynet.tr
@@ -111,6 +112,8 @@ open class HomeActivity : ComponentActivity() {
                 }
 
                 AutoSelect.ACTION -> state.auto = AutoSelect.load(context)
+
+                WhitelistBypass.ACTION -> state.wl = WhitelistBypass.load(context)
 
                 Countries.ACTION -> state.reloadSubs(context)
 
@@ -225,9 +228,11 @@ open class HomeActivity : ComponentActivity() {
             state.selection?.let { RynetService.connect(this, it) }
         }
         state.auto = AutoSelect.load(this)
+        state.wl = WhitelistBypass.load(this)
         val filter = IntentFilter(VpnState.ACTION).apply {
             addAction(Pings.ACTION)
             addAction(AutoSelect.ACTION)
+            addAction(WhitelistBypass.ACTION)
             addAction(Countries.ACTION)
         }
         ContextCompat.registerReceiver(this, receiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
@@ -248,7 +253,27 @@ open class HomeActivity : ComponentActivity() {
 
         @Suppress("DEPRECATION")
         val vpnUp = cm.allNetworks.any { cm.getNetworkCapabilities(it)?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) == true }
-        if (!vpnProcess || !vpnUp && !Settings.load(this).proxyMode) VpnState.publish(this, VpnState(Status.Off))
+        if (!vpnProcess || !vpnUp && !Settings.load(this).proxyMode) {
+            VpnState.publish(this, VpnState(Status.Off))
+            val wl = WhitelistBypass.load(this)
+            if (wl.active) {
+                wl.savedServer?.takeIf { Subs.body(this, it.sub) != null }?.let { Subs.select(this, it) }
+                WhitelistBypass.publish(
+                    this,
+                    wl.copy(
+                        active = false,
+                        running = false,
+                        chainActive = false,
+                        chainError = null,
+                        savedServer = null,
+                        savedRouting = null,
+                        savedAutoSelect = false,
+                        activeServer = null,
+                        activeChainServer = null
+                    )
+                )
+            }
+        }
     }
 
     companion object {

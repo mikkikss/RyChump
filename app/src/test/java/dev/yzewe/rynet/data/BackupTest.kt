@@ -66,4 +66,37 @@ class BackupTest {
         assertEquals("GEOSITE,x,REJECT\nMATCH,DIRECT", s.userRules)
         assertEquals(RoutingMode.Global, Settings.fromJson(Settings(routing = RoutingMode.Custom).toJson()).routing)
     }
+
+    @Test
+    fun pingPartExportsAndRestoresWhitelistSettings() {
+        val saved = Settings(
+            autoSelect = true,
+            autoFeature = true,
+            wlEnabled = true,
+            wlMode = WhitelistBypassMode.Always,
+            wlServerSub = "sub-wl",
+            wlServerProfile = "LTE Bypass",
+            wlChainSub = "sub-ru",
+            wlChainProfile = "Moscow RU",
+            wlChainSetIds = listOf("set-ru"),
+            wlChainRuleKeys = listOf("domain\u001fgosuslugi.ru"),
+            wlChainSmartRu = true
+        )
+        Settings.save(ctx, saved)
+        val file = Backup.export(ctx, setOf(Backup.Part.Ping), "wl-backup")
+
+        Settings.save(ctx, Settings())
+        val snap = Backup.read(file)
+        val (_, restored) = Backup.apply(ctx, snap, setOf(Backup.Part.Ping))
+
+        assertEquals(true, restored.wlEnabled)
+        assertEquals(WhitelistBypassMode.Always, restored.wlMode)
+        assertEquals("sub-wl", restored.wlServerSub)
+        assertEquals("LTE Bypass", restored.wlServerProfile)
+        assertEquals("sub-ru", restored.wlChainSub)
+        assertEquals("Moscow RU", restored.wlChainProfile)
+        assertEquals(listOf("set-ru"), restored.wlChainSetIds)
+        assertEquals(listOf("domain\u001fgosuslugi.ru"), restored.wlChainRuleKeys)
+        assertEquals(true, restored.wlChainSmartRu)
+    }
 }

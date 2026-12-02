@@ -165,7 +165,7 @@ internal fun RynetService.notifyStillFailing(l: Live) {
     val again = Intent(this, RynetService::class.java).setAction(ACTION_CONNECT).putExtra(EXTRA_SUB, l.sub).putExtra(EXTRA_PROFILE, l.profile)
     val retry = if (Build.VERSION.SDK_INT >= 26) PendingIntent.getForegroundService(this, 10, again, flags) else PendingIntent.getService(this, 10, again, flags)
     val minutes = (FAILING_ALERT_MS / 60_000L).toInt()
-    val text = if (Settings.load(this).autoSelect) {
+    val text = if (Settings.load(this).autoSelect && !dev.yzewe.rynet.data.WhitelistBypass.isActive(this)) {
         tr(
             "Соединения через него не проходят уже $minutes мин, а автовыбор не нашёл замену. Выберите другой сервер.",
             "Nothing has gone through it for $minutes min, and auto select found no replacement. Pick another server."

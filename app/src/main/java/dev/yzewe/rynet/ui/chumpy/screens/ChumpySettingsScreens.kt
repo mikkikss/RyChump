@@ -98,10 +98,10 @@ import dev.yzewe.rynet.data.ServerView
 import dev.yzewe.rynet.data.Settings
 import dev.yzewe.rynet.data.Status
 import dev.yzewe.rynet.data.ThemeMode
+import dev.yzewe.rynet.data.WhitelistBypassMode
+import dev.yzewe.rynet.data.WhitelistState
 import dev.yzewe.rynet.tr
 import dev.yzewe.rynet.ui.SettingsPage
-import dev.yzewe.rynet.vpn.RynetService
-import dev.yzewe.rynet.widget.ToggleWidget
 import dev.yzewe.rynet.ui.chumpy.components.AccentRow
 import dev.yzewe.rynet.ui.chumpy.components.CountryFlag
 import dev.yzewe.rynet.ui.chumpy.components.EditableFieldRow
@@ -131,11 +131,13 @@ import dev.yzewe.rynet.ui.chumpy.data.GreetingMode
 import dev.yzewe.rynet.ui.chumpy.data.HomeStyle
 import dev.yzewe.rynet.ui.chumpy.theme.LocalUiSettings
 import dev.yzewe.rynet.ui.chumpy.wallpapers.ReportBarCoverage
+import dev.yzewe.rynet.vpn.RynetService
+import dev.yzewe.rynet.widget.ToggleWidget
+import kotlin.math.roundToInt
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import kotlin.math.roundToInt
 
 private const val FLAG_PREVIEW_COUNTRY = "JP"
 private const val ICON_MARK_SCALE = 0.85f
@@ -575,6 +577,7 @@ fun ChumpyConnectionScreen(
     onPickChainEntry: () -> Unit,
     onOpenPage: (SettingsPage) -> Unit,
     modifier: Modifier = Modifier,
+    wlState: WhitelistState = WhitelistState(),
 ) {
     val scroll = rememberScrollState()
     val contentUnderBar by remember(scroll) {
@@ -642,19 +645,37 @@ fun ChumpyConnectionScreen(
             isVisible = { idx -> idx != 2 || !settings.proxyMode },
         )
 
-        // Group 2: Smart Auto Select & Chain & Anti-Censorship
+        // Group 2: Ping Auto Select & Whitelist Bypass & Chain & Anti-Censorship
         SettingsGroup(
             {
                 val autoOn = settings.autoFeature && settings.autoSelect
                 ScreenLinkRow(
-                    title = tr("Умный автовыбор", "Smart auto select"),
-                    supporting = if (autoOn) {
-                        tr("Вкл • белые списки, исключения, закреплённые", "On • whitelists, exclusions, pins")
-                    } else {
-                        tr("Выкл • открывает параметры автовыбора", "Off • configure smart auto select")
+                    title = tr("Автовыбор по пингу", "Ping auto select"),
+                    supporting = when {
+                        autoOn && wlState.active -> tr("На паузе • активен обход белых списков", "Paused • whitelist bypass is active")
+                        autoOn -> tr("Вкл • пинг, скорость, исключения, закреплённые", "On • ping, speed, exclusions, pins")
+                        else -> tr("Выкл • подбор самого быстрого сервера", "Off • fastest server selection")
                     },
                     icon = R.drawable.chumpy_ic_explore,
                     onClick = { onOpenPage(SettingsPage.Auto) },
+                )
+            },
+            {
+                val wlSupporting = when {
+                    wlState.active && wlState.chainActive -> tr("Активен • цепочка БС → РФ", "Active • WL → RU chain")
+                    wlState.active -> tr("Активен • подключён сервер обхода БС", "Active • bypass server connected")
+                    settings.wlEnabled && settings.wlServer() == null -> tr("Вкл • выберите сервер для обхода БС", "On • pick a bypass server")
+                    settings.wlEnabled -> tr(
+                        "Вкл • ${settings.wlMode.title}${if (settings.wlChainServer() != null) " · цепочка РФ" else ""}",
+                        "On • ${settings.wlMode.title}${if (settings.wlChainServer() != null) " · RU chain" else ""}",
+                    )
+                    else -> tr("Выкл • независимый обход и цепочка РФ", "Off • independent bypass & RU chain")
+                }
+                ScreenLinkRow(
+                    title = tr("Обход белых списков", "Whitelist bypass"),
+                    supporting = wlSupporting,
+                    icon = R.drawable.chumpy_ic_directions_alt,
+                    onClick = { onOpenPage(SettingsPage.Whitelist) },
                 )
             },
             {
@@ -702,7 +723,7 @@ fun ChumpyConnectionScreen(
                     onChange = { checked -> onChange(settings.copy(killSwitch = checked)) },
                 )
             },
-            isVisible = { idx -> idx != 4 || !settings.proxyMode },
+            isVisible = { idx -> idx != 5 || !settings.proxyMode },
         )
 
         // Group 3: Proxy Mode & Port (matches Screenshot 3 SOCKS field)

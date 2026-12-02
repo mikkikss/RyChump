@@ -286,8 +286,7 @@ object ChumpyUiStore {
         }.apply()
     }
 
-    private inline fun <reified T : Enum<T>> enumEntry(name: String?, default: T): T =
-        name?.let { stored -> enumValues<T>().firstOrNull { it.name == stored } } ?: default
+    private inline fun <reified T : Enum<T>> enumEntry(name: String?, default: T): T = name?.let { stored -> enumValues<T>().firstOrNull { it.name == stored } } ?: default
 
     private fun isWeakDevice(context: Context): Boolean {
         val info = ActivityManager.MemoryInfo()

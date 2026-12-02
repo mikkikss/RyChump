@@ -22,20 +22,17 @@ val FloatingBottomBarReservedHeight = 64.dp + 12.dp * 2
 val LocalBarReservedHeight = staticCompositionLocalOf { FloatingBottomBarReservedHeight }
 
 @Composable
-fun smallScreenByWidth(): Boolean =
-    LocalWindowInfo.current.containerSize.width / LocalDensity.current.density < SMALL_SCREEN_WIDTH_DP
+fun smallScreenByWidth(): Boolean = LocalWindowInfo.current.containerSize.width / LocalDensity.current.density < SMALL_SCREEN_WIDTH_DP
 
 @Composable
 fun isSmallScreen(): Boolean = LocalUiSettings.current.smallScreen ?: smallScreenByWidth()
 
 @Composable
-fun isWideScreen(): Boolean =
-    LocalWindowInfo.current.containerSize.width / LocalDensity.current.density >= WIDE_SCREEN_WIDTH_DP &&
-        LocalUiSettings.current.smallScreen != true
+fun isWideScreen(): Boolean = LocalWindowInfo.current.containerSize.width / LocalDensity.current.density >= WIDE_SCREEN_WIDTH_DP &&
+    LocalUiSettings.current.smallScreen != true
 
 @Composable
-fun classicNavigationBar(): Boolean =
-    LocalUiSettings.current.classicNavigationBar ?: isSmallScreen()
+fun classicNavigationBar(): Boolean = LocalUiSettings.current.classicNavigationBar ?: isSmallScreen()
 
 @Composable
 fun screenMargin(): Dp = when {

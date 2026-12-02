@@ -120,11 +120,11 @@ import dev.yzewe.rynet.ui.chumpy.data.WallpaperPalette
 import dev.yzewe.rynet.ui.chumpy.data.WallpaperRegistry
 import dev.yzewe.rynet.ui.chumpy.theme.LocalDarkTheme
 import dev.yzewe.rynet.ui.chumpy.theme.backdropScheme
+import kotlin.math.roundToInt
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
-import kotlin.math.roundToInt
 
 private enum class WallpaperPage(
     override val icon: Int,
@@ -413,8 +413,10 @@ fun WallpaperScreen(
                                 AnimatedContent(
                                     targetState = target,
                                     transitionSpec = {
-                                        (fadeIn(motion.defaultEffectsSpec()) +
-                                            slideInVertically(motion.defaultSpatialSpec()) { it / 3 }) togetherWith
+                                        (
+                                            fadeIn(motion.defaultEffectsSpec()) +
+                                                slideInVertically(motion.defaultSpatialSpec()) { it / 3 }
+                                            ) togetherWith
                                             fadeOut(motion.defaultEffectsSpec())
                                     },
                                     label = "wallpaper page switch",
@@ -435,8 +437,10 @@ fun WallpaperScreen(
                             .fillMaxSize()
                             .graphicsLayer { alpha = chromeAlpha },
                         transitionSpec = {
-                            (fadeIn(motion.defaultEffectsSpec()) +
-                                slideInVertically(motion.defaultSpatialSpec()) { it / 3 }) togetherWith
+                            (
+                                fadeIn(motion.defaultEffectsSpec()) +
+                                    slideInVertically(motion.defaultSpatialSpec()) { it / 3 }
+                                ) togetherWith
                                 fadeOut(motion.defaultEffectsSpec())
                         },
                         label = "wallpaper page switch",

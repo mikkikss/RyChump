@@ -264,8 +264,7 @@ private fun ColorScheme.withSeed(argb: Int): ColorScheme {
     )
 }
 
-private fun scaledMotionScheme(slow: Boolean): MotionScheme =
-    if (!slow) MotionScheme.expressive() else ScaledExpressiveMotionScheme(0.5f)
+private fun scaledMotionScheme(slow: Boolean): MotionScheme = if (!slow) MotionScheme.expressive() else ScaledExpressiveMotionScheme(0.5f)
 
 private class ScaledExpressiveMotionScheme(private val factor: Float) : MotionScheme {
     private val defaultSpatialSpec = spring<Any>(dampingRatio = 0.8f, stiffness = 380f * factor)

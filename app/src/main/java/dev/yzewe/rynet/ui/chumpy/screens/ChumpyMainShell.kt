@@ -55,6 +55,7 @@ import dev.yzewe.rynet.data.Settings
 import dev.yzewe.rynet.data.Status
 import dev.yzewe.rynet.data.Sub
 import dev.yzewe.rynet.data.SubscriptionRules
+import dev.yzewe.rynet.data.WhitelistState
 import dev.yzewe.rynet.ui.GrainHomeScreen
 import dev.yzewe.rynet.ui.HomeActions
 import dev.yzewe.rynet.ui.HomeData
@@ -142,6 +143,8 @@ fun ChumpyMainShell(
     onOpenSettingsPage: (SettingsPage) -> Unit,
     serverPrefs: ServerPrefs?,
     localEdit: ServerEdit?,
+    wlState: WhitelistState = WhitelistState(),
+    onOpenWhitelist: () -> Unit = {},
 ) {
     val context = LocalContext.current
     val lifecycle = LocalLifecycleOwner.current.lifecycle
@@ -259,6 +262,7 @@ fun ChumpyMainShell(
                                 onGeoDownload = onGeoDownload,
                                 onDismissAlert = onDismissAlert,
                                 onDismissUiError = onDismissUiError,
+                                onOpenWhitelist = onOpenWhitelist,
                             )
                             HomeStyle.RYNET -> {
                                 val clock = remember { mutableLongStateOf(System.currentTimeMillis()) }
@@ -404,6 +408,7 @@ fun ChumpyMainShell(
                                 onOpenRules = onOpenRules,
                                 onPickChainEntry = onOpenChain,
                                 onOpenPage = onOpenSettingsPage,
+                                wlState = wlState,
                             )
                             SettingsCategory.ABOUT -> ChumpyAboutScreen(
                                 vpnStatus = homeState.vpn.status,

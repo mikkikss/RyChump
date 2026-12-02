@@ -30,13 +30,17 @@ enum class RuleAction(val key: String, private val ruTitle: String, private val 
 }
 
 data class Rule(val kind: RuleKind, val value: String, val action: RuleAction, val server: Selection? = null) {
+    fun wlKey(): String = "${kind.key}\u001f$value"
+
+    fun mihomoForced(target: String): String? = when (kind) {
+        RuleKind.Domain -> Rules.domain(value)?.let { "DOMAIN-SUFFIX,$it,$target" }
+        RuleKind.Ip -> Rules.cidr(value)?.let { (c, v6) -> "${if (v6) "IP-CIDR6" else "IP-CIDR"},$c,$target,no-resolve" }
+        RuleKind.App -> value.trim().takeIf { Rules.validPackage(it) }?.let { "PROCESS-NAME,$it,$target" }
+    }
+
     fun mihomo(target: String? = null): String? {
         val to = if (action == RuleAction.Server) target ?: return null else action.mihomo
-        return when (kind) {
-            RuleKind.Domain -> Rules.domain(value)?.let { "DOMAIN-SUFFIX,$it,$to" }
-            RuleKind.Ip -> Rules.cidr(value)?.let { (c, v6) -> "${if (v6) "IP-CIDR6" else "IP-CIDR"},$c,$to,no-resolve" }
-            RuleKind.App -> value.trim().takeIf { Rules.validPackage(it) }?.let { "PROCESS-NAME,$it,$to" }
-        }
+        return mihomoForced(to)
     }
 
     fun valid(): Boolean = mihomo(if (action == RuleAction.Server && server != null) "rynet-app0" else null) != null

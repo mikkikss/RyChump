@@ -78,6 +78,7 @@ import dev.yzewe.rynet.data.ThemeMode
 import dev.yzewe.rynet.data.TvLink
 import dev.yzewe.rynet.data.Usage
 import dev.yzewe.rynet.data.VpnState
+import dev.yzewe.rynet.data.WhitelistBypass
 import dev.yzewe.rynet.data.byRemarks
 import dev.yzewe.rynet.plural
 import dev.yzewe.rynet.tr
@@ -107,6 +108,7 @@ class UiState(ctx: Context) {
     var settings by mutableStateOf(Settings.load(ctx))
     var pings by mutableStateOf(Pings.load(ctx))
     var auto by mutableStateOf(AutoSelect.load(ctx))
+    var wl by mutableStateOf(WhitelistBypass.load(ctx))
     private val olderPings = HashMap<String, Pings?>()
 
     fun pingsFor(ctx: Context, sub: String?): Pings? = when {

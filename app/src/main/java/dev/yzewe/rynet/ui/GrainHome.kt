@@ -4,8 +4,6 @@ import android.graphics.Bitmap
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.SizeTransform
-import androidx.compose.animation.slideInVertically
-import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.LinearEasing
@@ -20,6 +18,8 @@ import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
@@ -60,8 +60,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
@@ -72,11 +72,9 @@ import androidx.compose.ui.graphics.Matrix
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.ShaderBrush
 import androidx.compose.ui.graphics.TileMode
-import androidx.compose.ui.graphics.asComposePath
 import androidx.compose.ui.graphics.asAndroidPath
+import androidx.compose.ui.graphics.asComposePath
 import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.ui.graphics.toArgb
-import androidx.compose.ui.graphics.vector.toPath
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
@@ -85,6 +83,8 @@ import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.graphics.vector.toPath
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.painterResource
@@ -180,7 +180,10 @@ fun GrainHomeScreen(
                 }
                 if (!pane || d.chain) {
                     GrainServerCard(
-                        d, on, look, menu,
+                        d,
+                        on,
+                        look,
+                        menu,
                         { listOf(chainItem(d)) + d.quickServers() },
                         { if (it.id == CHAIN_ITEM) act.onChainSwitch(it.checked == true) else act.onPickServer(it.id) },
                         act.onServers
@@ -308,7 +311,6 @@ private class BlobField {
         }
     }
 }
-
 
 private class Look(c: ColorScheme, val glow: Float) {
     val dark = c.surface.luminance() < 0.5f
@@ -530,10 +532,12 @@ private fun GrainOrb(status: Status, failing: Boolean, onClick: () -> Unit, size
             val r = this.size.minDimension / 2f
             path.reset()
             path.addPath(unit)
-            path.transform(Matrix().apply {
-                translate(center.x, center.y)
-                scale(r, r)
-            })
+            path.transform(
+                Matrix().apply {
+                    translate(center.x, center.y)
+                    scale(r, r)
+                }
+            )
             rotate(turn.value, center) {
                 drawPath(path, fill)
                 val w = width.dp.toPx()

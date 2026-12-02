@@ -2,22 +2,13 @@
 
 package dev.yzewe.rynet.ui
 
-import androidx.compose.ui.layout.layoutId
-import androidx.compose.ui.layout.onPlaced
-import androidx.compose.ui.layout.positionInParent
-import androidx.compose.ui.unit.round
-import androidx.compose.ui.unit.IntOffset
-import androidx.compose.animation.core.VectorConverter
-import androidx.compose.ui.composed
-import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.foundation.layout.offset
-import androidx.compose.foundation.layout.widthIn
 import android.content.Intent
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.VectorConverter
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
@@ -50,10 +41,12 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
@@ -110,11 +103,13 @@ import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.composed
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
@@ -134,6 +129,9 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.layout.layoutId
+import androidx.compose.ui.layout.onPlaced
+import androidx.compose.ui.layout.positionInParent
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalView
@@ -149,22 +147,24 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.round
 import androidx.core.graphics.drawable.toBitmap
 import androidx.graphics.shapes.CornerRounding
 import androidx.graphics.shapes.RoundedPolygon
 import dev.yzewe.rynet.core.Native
+import dev.yzewe.rynet.data.Group
 import dev.yzewe.rynet.data.Hwid
+import dev.yzewe.rynet.data.LiveChip
 import dev.yzewe.rynet.data.PingMode
+import dev.yzewe.rynet.data.Profile
 import dev.yzewe.rynet.data.RoutingMode
 import dev.yzewe.rynet.data.ServerInfo
 import dev.yzewe.rynet.data.ServerSort
 import dev.yzewe.rynet.data.ServerView
-import dev.yzewe.rynet.data.LiveChip
 import dev.yzewe.rynet.data.Settings
-import dev.yzewe.rynet.data.Group
-import dev.yzewe.rynet.data.Profile
 import dev.yzewe.rynet.data.SubClient
 import dev.yzewe.rynet.plural
 import dev.yzewe.rynet.tr
@@ -182,6 +182,7 @@ enum class SettingsPage(val icon: ImageVector, val shape: RoundedPolygon) {
     Servers(Glyph.Grid, MaterialShapes.Cookie9Sided),
     Ping(Glyph.Bolt, MaterialShapes.Cookie6Sided),
     Auto(Glyph.Auto, MaterialShapes.Cookie9Sided),
+    Whitelist(Glyph.Shield, MaterialShapes.Cookie7Sided),
     Subscription(Glyph.Link, MaterialShapes.Clover4Leaf),
     App(Glyph.Palette, RoundedHexagon);
 
@@ -190,7 +191,8 @@ enum class SettingsPage(val icon: ImageVector, val shape: RoundedPolygon) {
             Network -> tr("Сеть", "Network")
             Servers -> tr("Серверы", "Servers")
             Ping -> tr("Пинг и проверка", "Ping and checks")
-            Auto -> tr("Автовыбор", "Auto select")
+            Auto -> tr("Автовыбор по пингу", "Ping auto select")
+            Whitelist -> tr("Обход белых списков", "Whitelist bypass")
             Subscription -> tr("Подписки", "Subscriptions")
             App -> tr("Приложение", "App")
         }
@@ -200,7 +202,8 @@ enum class SettingsPage(val icon: ImageVector, val shape: RoundedPolygon) {
             Network -> tr("Маршрутизация, DNS, обход блокировок", "Routing, DNS, anti-censorship")
             Servers -> tr("Вид списка и сортировка", "List view and sorting")
             Ping -> tr("Способ замера, контроль связи", "Measure method, connection monitor")
-            Auto -> tr("Лучший сервер, белые списки", "Best server, whitelists")
+            Auto -> tr("Подбор самого быстрого сервера", "Fastest server by ping & speed")
+            Whitelist -> tr("Сервер при ограничениях и цепочка РФ", "Bypass server and RU proxy chain")
             Subscription -> tr("Автообновление, клиент, HWID", "Auto-update, client, HWID")
             App -> tr("Оформление, работа в фоне, резервная копия", "Look, background, backup")
         }
@@ -336,6 +339,8 @@ fun SettingsPageScreen(
                     }
 
                     SettingsPage.Auto -> AutoGroup(settings, onChange)
+
+                    SettingsPage.Whitelist -> WhitelistGroup(settings, onChange) { onOpen(Screen.Rules) }
 
                     SettingsPage.Subscription -> {
                         Header(tr("Обновление", "Updates"))

@@ -149,14 +149,14 @@ import dev.yzewe.rynet.ui.chumpy.wallpapers.withSurfaceOpacity
 import dev.yzewe.rynet.ui.search
 import dev.yzewe.rynet.ui.sorted
 import dev.yzewe.rynet.ui.time
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.IdentityHashMap
 import java.util.Locale
 import kotlin.math.abs
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 private const val HIGH_PING_MS = 150
 
@@ -347,7 +347,10 @@ fun ChumpyServersScreen(
                     onRemoveDead = onRemoveDead,
                     onDeleteSub = onDeleteSub,
                     onOpenSubRules = onOpenSubRules,
-                    onAddFieldChange = { addFieldUrl = it; addError = null },
+                    onAddFieldChange = {
+                        addFieldUrl = it
+                        addError = null
+                    },
                     onSubmitAdd = { text, done ->
                         addInputSubmit(text, onAddInput) { err ->
                             addError = err
@@ -1121,18 +1124,27 @@ private fun SubscriptionCard(
                                 if (!isLocal) {
                                     DropdownMenuItem(
                                         text = { Text(tr("Обновить", "Refresh")) },
-                                        onClick = { openSubMenuId = null; onRefreshSub(sub) },
+                                        onClick = {
+                                            openSubMenuId = null
+                                            onRefreshSub(sub)
+                                        },
                                         leadingIcon = { Icon(painterResource(R.drawable.chumpy_ic_renew), null) },
                                     )
                                     DropdownMenuItem(
                                         text = { Text(tr("Изменить", "Edit")) },
-                                        onClick = { openSubMenuId = null; onEditSub(sub) },
+                                        onClick = {
+                                            openSubMenuId = null
+                                            onEditSub(sub)
+                                        },
                                         leadingIcon = { Icon(painterResource(R.drawable.chumpy_ic_edit), null) },
                                     )
                                     if (!sub.info.routing.isNullOrBlank()) {
                                         DropdownMenuItem(
                                             text = { Text(tr("Правила подписки", "Subscription rules")) },
-                                            onClick = { openSubMenuId = null; onOpenSubRules(sub) },
+                                            onClick = {
+                                                openSubMenuId = null
+                                                onOpenSubRules(sub)
+                                            },
                                             leadingIcon = { Icon(painterResource(R.drawable.chumpy_ic_tune), null) },
                                         )
                                     }
@@ -1147,13 +1159,19 @@ private fun SubscriptionCard(
                                 }
                                 DropdownMenuItem(
                                     text = { Text(tr("Скопировать серверы", "Copy all servers")) },
-                                    onClick = { openSubMenuId = null; onCopyAllServers(sub) },
+                                    onClick = {
+                                        openSubMenuId = null
+                                        onCopyAllServers(sub)
+                                    },
                                     leadingIcon = { Icon(painterResource(R.drawable.chumpy_ic_content_copy), null) },
                                 )
                                 if (!isLocal) {
                                     DropdownMenuItem(
                                         text = { Text(tr("Удалить нерабочие", "Remove dead")) },
-                                        onClick = { openSubMenuId = null; onRemoveDead(sub) },
+                                        onClick = {
+                                            openSubMenuId = null
+                                            onRemoveDead(sub)
+                                        },
                                         leadingIcon = { Icon(painterResource(R.drawable.chumpy_ic_scan_delete), null) },
                                     )
                                 }
@@ -1703,30 +1721,45 @@ private fun ServerRowCard(
             if (profile.supported) {
                 DropdownMenuItem(
                     text = { Text(tr("Проверить пинг", "Ping server")) },
-                    onClick = { onMenuClose(); onPing() },
+                    onClick = {
+                        onMenuClose()
+                        onPing()
+                    },
                     leadingIcon = { Icon(painterResource(R.drawable.chumpy_ic_speed_normal), null) },
                 )
             }
             DropdownMenuItem(
                 text = { Text(tr(if (pinned) "Открепить" else "Закрепить", if (pinned) "Unpin" else "Pin")) },
-                onClick = { onMenuClose(); onPin(!pinned) },
+                onClick = {
+                    onMenuClose()
+                    onPin(!pinned)
+                },
                 leadingIcon = { Icon(painterResource(R.drawable.chumpy_ic_keep), null) },
             )
             if (profile.supported) {
                 DropdownMenuItem(
                     text = { Text(tr("Тест скорости", "Speed test")) },
-                    onClick = { onMenuClose(); onSpeed() },
+                    onClick = {
+                        onMenuClose()
+                        onSpeed()
+                    },
                     leadingIcon = { Icon(painterResource(R.drawable.chumpy_ic_download), null) },
                 )
                 DropdownMenuItem(
                     text = { Text(tr("Сделать входом цепочки", "Set as chain entry")) },
-                    onClick = { onMenuClose(); onChainEntry() },
+                    onClick = {
+                        onMenuClose()
+                        onChainEntry()
+                    },
                     leadingIcon = { Icon(painterResource(R.drawable.chumpy_ic_directions), null) },
                 )
             }
             DropdownMenuItem(
                 text = { Text(tr("Подробнее, DNS и QR…", "Details, DNS & QR…")) },
-                onClick = { onMenuClose(); onDetails() },
+                onClick = {
+                    onMenuClose()
+                    onDetails()
+                },
                 leadingIcon = { Icon(painterResource(R.drawable.chumpy_ic_info), null) },
             )
         }

@@ -38,8 +38,8 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import dev.yzewe.rynet.ui.chumpy.theme.LocalUiSettings
-import kotlinx.coroutines.flow.collectLatest
 import kotlin.math.exp
+import kotlinx.coroutines.flow.collectLatest
 
 @Composable
 fun WavyPullToRefreshBox(
@@ -173,8 +173,7 @@ private fun WavyPullIndicator(
     }
 }
 
-fun pullShiftedPadding(top: Dp, bottom: Dp, shift: () -> Dp): PaddingValues =
-    PullShiftedPadding(top, bottom, shift)
+fun pullShiftedPadding(top: Dp, bottom: Dp, shift: () -> Dp): PaddingValues = PullShiftedPadding(top, bottom, shift)
 
 @Stable
 private class PullShiftedPadding(

@@ -1,6 +1,5 @@
 package dev.yzewe.rynet.ui
 
-import androidx.compose.ui.graphics.luminance
 import android.app.UiModeManager
 import android.content.Context
 import android.os.Build
@@ -21,8 +20,9 @@ import androidx.compose.runtime.ReadOnlyComposable
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
 import kotlin.math.cbrt
 import kotlin.math.cos
@@ -192,4 +192,3 @@ val ColorScheme.page: Color get() = if (light) surfaceContainer else surface
 val ColorScheme.card: Color get() = if (light) surfaceContainerLowest else surfaceContainerHigh
 
 val ColorScheme.inner: Color get() = if (light) surfaceContainerHigh else surfaceContainerHighest
-

@@ -92,8 +92,7 @@ object CustomIconStore {
         }
     }
 
-    fun isTrayIconActive(context: Context): Boolean =
-        isActive(context) && isNotificationEnabled(context) && exists(context)
+    fun isTrayIconActive(context: Context): Boolean = isActive(context) && isNotificationEnabled(context) && exists(context)
 
     fun saveFromUri(context: Context, uri: Uri): Boolean {
         val resolver = context.contentResolver

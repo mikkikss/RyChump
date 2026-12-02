@@ -34,6 +34,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
@@ -45,7 +46,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.ImageBitmap
@@ -586,7 +586,11 @@ internal fun App(s: UiState, only: Screen? = null) {
                     null
                 }
                 details?.let { d -> entries.firstOrNull { it.key == d.key } ?: d }?.let { e ->
-                    val activeSel = if (s.settings.autoSelect) s.auto?.chosen ?: sel else sel
+                    val activeSel = when {
+                        s.wl.active -> s.wl.activeServer ?: sel
+                        s.settings.autoSelect -> s.auto?.chosen ?: sel
+                        else -> sel
+                    }
                     val active = (s.vpn.status == Status.On || s.vpn.status == Status.Connecting) && !s.vpn.blocked && e.selection == activeSel
                     ServerDetails(
                         e.p, e.ping, e.error, s.pingsFor(ctx, e.sub)?.running == true, e.selection == sel,
@@ -700,7 +704,11 @@ internal fun App(s: UiState, only: Screen? = null) {
             Screen.Settings, Screen.SettingsPage, Screen.Rules, Screen.RulesText, Screen.Diag -> {}
 
             Screen.Home -> {
-                val activeSel = if (s.settings.autoSelect) s.auto?.chosen ?: sel else sel
+                val activeSel = when {
+                    s.wl.active -> s.wl.activeServer ?: sel
+                    s.settings.autoSelect -> s.auto?.chosen ?: sel
+                    else -> sel
+                }
                 val shownSubId = s.shown?.takeIf { id -> s.subs.any { it.id == id } } ?: sel?.sub ?: sub?.id
                 val shownPings = s.pingsFor(ctx, shownSubId)
                 val homePing = s.vpn.ping.takeIf { s.vpn.status == Status.On && it > 0 } ?: sel?.let { x ->
@@ -718,7 +726,10 @@ internal fun App(s: UiState, only: Screen? = null) {
                     exitIp = exitIp,
                     exitFlags = s.settings.exitFlags,
                     autoOn = s.settings.autoSelect,
-                    autoStatus = autoStatus(s.auto, System.currentTimeMillis(), s.vpn.status == Status.On),
+                    autoStatus = autoStatus(s.auto, System.currentTimeMillis(), s.vpn.status == Status.On, wlActive = s.wl.active),
+                    wlActive = s.wl.active,
+                    wlChainActive = s.wl.chainActive,
+                    wlChainName = s.wl.activeChainServer?.let { c -> s.profiles(ctx, c.sub).byRemarks(c.profile)?.name ?: c.profile },
                     chainOn = s.settings.chain,
                     viaProfile = chainEntry,
                     alert = alert,
@@ -835,6 +846,8 @@ internal fun App(s: UiState, only: Screen? = null) {
                     onOpenSettingsPage = { p -> ctx.startActivity(SettingsActivity.intent(ctx, SettingsActivity.page(p))) },
                     serverPrefs = prefsFor(shownSubId),
                     localEdit = localEdit.takeIf { shownSubId == Local.ID },
+                    wlState = s.wl,
+                    onOpenWhitelist = { ctx.startActivity(SettingsActivity.intent(ctx, SettingsActivity.page(SettingsPage.Whitelist))) },
                 )
             }
         }

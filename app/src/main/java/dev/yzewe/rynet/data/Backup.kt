@@ -15,7 +15,19 @@ object Backup {
         Subs("subs", "Подписки и выбранный сервер", "Subscriptions and selected server", emptyList()),
         Routing("routing", "Маршрутизация и свои правила", "Routing and custom rules", listOf("routingMode", "rules", "sets", "rest", "userRules", "fakeDns")),
         Network("network", "Сеть: цепочка, фрагментация, MTU", "Network: chain, fragmentation, MTU", listOf("chain", "proxyMode", "proxyPort", "chainSub", "chainProfile", "fragment", "fragmentLength", "fragmentInterval", "mtu", "killSwitch", "background", "serverDns", "serverDnsCustom", "dnsServers", "perServerDns", "vpnAppsOnly")),
-        Ping("ping", "Пинг и проверка сервера", "Ping and server health check", listOf("pingOnStart", "pingMode", "pingParallel", "pingTimeout", "pingUrl", "ipUrl", "healthCheck", "healthSec", "healthNotify", "autoSwitch", "healthIdle", "autoSelect", "autoFeature", "autoInterval", "reserveOnlyOnWhitelists")),
+        Ping(
+            "ping",
+            "Пинг и проверка сервера",
+            "Ping and server health check",
+            listOf(
+                "pingOnStart", "pingMode", "pingParallel", "pingTimeout", "pingUrl", "ipUrl",
+                "healthCheck", "healthSec", "healthNotify", "autoSwitch", "healthIdle",
+                "autoSelect", "autoFeature", "autoInterval", "reserveOnlyOnWhitelists",
+                "wlEnabled", "wlMode", "wlHome", "wlFree", "wlInterval", "wlNotify",
+                "wlServerSub", "wlServerProfile", "wlChainSub", "wlChainProfile",
+                "wlChainSetIds", "wlChainRuleKeys", "wlChainSmartRu"
+            )
+        ),
         SubSettings("subSettings", "Обновление подписок и HWID", "Subscription updates and HWID", listOf("autoUpdate", "sendHwid", "subClient", "subHeaders", "hwid", "refreshNotices")),
         App("app", "Внешний вид и приложение", "Appearance and app", listOf("theme", "wallpaperColors", "seedColor", "orbStyle", "sort", "view", "sectionRadius", "sectionDivider", "serverInfo", "exitFlags", "pins", "notifyDetails", "liveUpdate", "autostart", "wifiPause", "lockOff", "debugLog", "sendLogs"))
         ;

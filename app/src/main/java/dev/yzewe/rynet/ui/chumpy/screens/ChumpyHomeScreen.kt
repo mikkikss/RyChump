@@ -104,8 +104,6 @@ import dev.yzewe.rynet.ui.chumpy.wallpapers.LocalPageOnStage
 import dev.yzewe.rynet.ui.chumpy.wallpapers.ReportBarCoverage
 import dev.yzewe.rynet.ui.chumpy.wallpapers.wallpaperBareTextDark
 import dev.yzewe.rynet.ui.chumpy.wallpapers.withSurfaceOpacity
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.isActive
 import java.util.Calendar
 import java.util.Locale
 import kotlin.math.PI
@@ -113,6 +111,8 @@ import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
 import kotlin.math.sin
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 
 data class ChumpyHomeState(
     val subscriptionName: String?,
@@ -125,6 +125,9 @@ data class ChumpyHomeState(
     val exitFlags: Boolean = true,
     val autoOn: Boolean = false,
     val autoStatus: String? = null,
+    val wlActive: Boolean = false,
+    val wlChainActive: Boolean = false,
+    val wlChainName: String? = null,
     val chainOn: Boolean = false,
     val viaProfile: Profile? = null,
     val alert: ExpiryAlert? = null,
@@ -147,6 +150,7 @@ fun ChumpyHomeScreen(
     onDismissAlert: (String) -> Unit,
     onDismissUiError: () -> Unit,
     modifier: Modifier = Modifier,
+    onOpenWhitelist: () -> Unit = {},
 ) {
     val textScheme = backdropScheme(darkTheme = wallpaperBareTextDark())
     val titleColor by animateColorAsState(
@@ -237,6 +241,7 @@ fun ChumpyHomeScreen(
                     onOpenStats = onOpenStats,
                     onOpenAutoWhy = onOpenAutoWhy,
                     onOpenChain = onOpenChain,
+                    onOpenWhitelist = onOpenWhitelist,
                 )
 
                 Spacer(Modifier.height(12.dp))
@@ -330,6 +335,7 @@ private fun HomeInfoChips(
     onOpenStats: () -> Unit,
     onOpenAutoWhy: () -> Unit,
     onOpenChain: () -> Unit,
+    onOpenWhitelist: () -> Unit,
 ) {
     val up = state.vpn.status == Status.On && !state.vpn.blocked
     val connecting = state.vpn.status == Status.Connecting
@@ -452,9 +458,30 @@ private fun HomeInfoChips(
             }
         }
 
-        if (state.autoOn) {
+        if (state.wlActive) {
+            val wlText = when {
+                state.wlChainActive && !state.wlChainName.isNullOrBlank() -> tr("Обход БС · → ${state.wlChainName}", "WL bypass · → ${state.wlChainName}")
+                state.wlChainActive -> tr("Обход БС · цепочка РФ", "WL bypass · RU chain")
+                else -> tr("Обход БС", "WL bypass")
+            }
             InfoChip(
-                value = state.autoStatus?.let { tr("Авто · $it", "Auto · $it") } ?: tr("Автовыбор", "Auto select"),
+                value = wlText,
+                icon = R.drawable.chumpy_ic_directions_alt,
+                onClick = {
+                    poke()
+                    onOpenWhitelist()
+                },
+            )
+        }
+
+        if (state.autoOn) {
+            val autoText = if (state.wlActive) {
+                tr("Авто · пауза", "Auto · paused")
+            } else {
+                state.autoStatus?.let { tr("Авто · $it", "Auto · $it") } ?: tr("Автовыбор", "Auto select")
+            }
+            InfoChip(
+                value = autoText,
                 icon = R.drawable.chumpy_ic_explore,
                 onClick = {
                     poke()
@@ -481,11 +508,9 @@ private fun HomeInfoChips(
 private fun androidx.compose.runtime.State<StatsSnapshot>.collectAsStateWithLifecycleSafe() = this
 
 @Composable
-private fun kotlinx.coroutines.flow.StateFlow<StatsSnapshot>.collectAsStateWithLifecycleSafe():
-    androidx.compose.runtime.State<StatsSnapshot?> =
-    androidx.compose.runtime.produceState<StatsSnapshot?>(initialValue = value, this) {
-        collect { value = it }
-    }
+private fun kotlinx.coroutines.flow.StateFlow<StatsSnapshot>.collectAsStateWithLifecycleSafe(): androidx.compose.runtime.State<StatsSnapshot?> = androidx.compose.runtime.produceState<StatsSnapshot?>(initialValue = value, this) {
+    collect { value = it }
+}
 
 @Composable
 private fun HomeAppear(visible: Boolean, content: @Composable () -> Unit) {
@@ -564,10 +589,10 @@ private fun HomeServerCard(
     val exitFlag = state.exitIp?.flag?.takeIf { it.isNotEmpty() && state.exitFlags && state.vpn.status == Status.On }
     val resolvedFlag = exitFlag ?: state.profile?.flag?.ifBlank { null } ?: extractedFlag
     val displayTitle = cleanName.ifBlank { state.profile?.server ?: rawTitle }
-    val subLabel = if (state.autoOn) {
-        tr("Автовыбор", "Auto select")
-    } else {
-        state.subscriptionName
+    val subLabel = when {
+        state.wlActive -> if (state.wlChainActive) tr("Обход БС · цепочка РФ", "WL bypass · RU chain") else tr("Обход белых списков", "Whitelist bypass")
+        state.autoOn -> tr("Автовыбор по пингу", "Ping auto select")
+        else -> state.subscriptionName
     }
 
     Surface(
@@ -612,8 +637,10 @@ private fun HomeServerCard(
             AnimatedContent(
                 targetState = HomeServerFace(subLabel, displayTitle, resolvedFlag, stickers),
                 transitionSpec = {
-                    (fadeIn(motion.defaultEffectsSpec()) +
-                        slideInVertically(motion.defaultSpatialSpec()) { it / 2 }) togetherWith
+                    (
+                        fadeIn(motion.defaultEffectsSpec()) +
+                            slideInVertically(motion.defaultSpatialSpec()) { it / 2 }
+                        ) togetherWith
                         fadeOut(motion.defaultEffectsSpec())
                 },
                 label = "server header",

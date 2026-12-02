@@ -6,6 +6,7 @@ import dev.yzewe.rynet.tr
 
 interface PillDestination {
     @get:DrawableRes val icon: Int
+
     @get:DrawableRes val filledIcon: Int get() = icon
     fun label(): String
 }

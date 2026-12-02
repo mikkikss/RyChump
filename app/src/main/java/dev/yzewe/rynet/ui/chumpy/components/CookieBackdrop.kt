@@ -71,9 +71,12 @@ fun CookieBackdrop(selected: Boolean, color: Color, animated: Boolean) {
                         first = false
                     }
                     path.cubicTo(
-                        c.control0X, c.control0Y,
-                        c.control1X, c.control1Y,
-                        c.anchor1X, c.anchor1Y,
+                        c.control0X,
+                        c.control0Y,
+                        c.control1X,
+                        c.control1Y,
+                        c.anchor1X,
+                        c.anchor1Y,
                     )
                 }
                 path.close()

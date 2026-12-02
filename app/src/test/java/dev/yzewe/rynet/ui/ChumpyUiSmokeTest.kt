@@ -1,6 +1,8 @@
 package dev.yzewe.rynet.ui
 
 import android.content.Context
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
@@ -18,17 +20,16 @@ import dev.yzewe.rynet.data.SubInfo
 import dev.yzewe.rynet.data.ThemeMode
 import dev.yzewe.rynet.data.VpnState
 import dev.yzewe.rynet.data.caption
+import dev.yzewe.rynet.ui.chumpy.components.PrideFlag
 import dev.yzewe.rynet.ui.chumpy.components.countryFlagEmoji
 import dev.yzewe.rynet.ui.chumpy.components.splitLeadingEmoji
 import dev.yzewe.rynet.ui.chumpy.components.splitLeadingFlag
 import dev.yzewe.rynet.ui.chumpy.components.splitLeadingPrideFlag
-import dev.yzewe.rynet.ui.chumpy.components.PrideFlag
 import dev.yzewe.rynet.ui.chumpy.data.Accent
 import dev.yzewe.rynet.ui.chumpy.data.ChumpyUiSettings
 import dev.yzewe.rynet.ui.chumpy.data.ChumpyUiStore
 import dev.yzewe.rynet.ui.chumpy.data.CustomIconStore
 import dev.yzewe.rynet.ui.chumpy.data.DailyTrafficStore
-import org.junit.Assert.assertFalse
 import dev.yzewe.rynet.ui.chumpy.data.FlagStyle
 import dev.yzewe.rynet.ui.chumpy.data.GreetingMode
 import dev.yzewe.rynet.ui.chumpy.data.HomeStyle
@@ -41,6 +42,7 @@ import dev.yzewe.rynet.ui.chumpy.screens.ChumpyServersScreen
 import dev.yzewe.rynet.ui.chumpy.screens.ChumpyStatsScreen
 import dev.yzewe.rynet.ui.chumpy.theme.ChumpyTheme
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -337,7 +339,8 @@ class ChumpyUiSmokeTest {
         }
         rule.mainClock.advanceTimeBy(500)
         rule.onNodeWithText("Правила маршрутизации").assertIsDisplayed()
-        rule.onNodeWithText("Умный автовыбор").assertIsDisplayed()
+        rule.onNodeWithText("Автовыбор по пингу").assertIsDisplayed()
+        rule.onNodeWithText("Обход белых списков").assertIsDisplayed()
     }
 
     @Test
@@ -504,5 +507,50 @@ class ChumpyUiSmokeTest {
                 assertFalse("Host leaked in caption for $info: $cap", cap.contains("cdn.example.com"))
             }
         }
+    }
+
+    @Test
+    fun autoGroupHasNoWhitelistBlock() {
+        rule.mainClock.autoAdvance = false
+        rule.setContent {
+            ChumpyTheme(ChumpyUiSettings(themeMode = ThemeMode.Dark)) {
+                androidx.compose.foundation.layout.Column(
+                    modifier = androidx.compose.ui.Modifier.verticalScroll(
+                        androidx.compose.foundation.rememberScrollState(),
+                    ),
+                ) {
+                    AutoGroup(settings = Settings(autoFeature = true, autoSelect = true), onChange = {})
+                }
+            }
+        }
+        rule.mainClock.advanceTimeBy(500)
+        rule.onNodeWithText("Автовыбор по пингу").assertIsDisplayed()
+        assertEquals(0, rule.onAllNodesWithText("Белые списки").fetchSemanticsNodes().size)
+        assertEquals(0, rule.onAllNodesWithText("Резерв для белых списков").fetchSemanticsNodes().size)
+    }
+
+    @Test
+    fun whitelistGroupRendersIndependentControls() {
+        rule.mainClock.autoAdvance = false
+        rule.setContent {
+            ChumpyTheme(ChumpyUiSettings(themeMode = ThemeMode.Dark)) {
+                androidx.compose.foundation.layout.Column(
+                    modifier = androidx.compose.ui.Modifier.verticalScroll(
+                        androidx.compose.foundation.rememberScrollState(),
+                    ),
+                ) {
+                    WhitelistGroup(
+                        settings = Settings(wlEnabled = true),
+                        onChange = {},
+                        onOpenRules = {},
+                    )
+                }
+            }
+        }
+        rule.mainClock.advanceTimeBy(500)
+        rule.onNodeWithText("Обход белых списков").assertExists()
+        rule.onNodeWithText("Сервер для обхода белых списков").assertExists()
+        rule.onNodeWithText("Сервер для цепочки (РФ)").assertExists()
+        rule.onNodeWithText("Правила для цепочки").assertExists()
     }
 }

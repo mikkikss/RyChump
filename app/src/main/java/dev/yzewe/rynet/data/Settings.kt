@@ -197,6 +197,16 @@ enum class Fragment(
     }
 }
 
+enum class WhitelistBypassMode(val key: String, private val ruTitle: String, private val enTitle: String) {
+    Auto("auto", "Авто", "Auto"),
+    Always("always", "Всегда", "Always");
+
+    val title: String get() = tr(ruTitle, enTitle)
+    companion object {
+        fun of(key: String?) = entries.firstOrNull { it.key == key }
+    }
+}
+
 data class Settings(
     val routing: RoutingMode = RoutingMode.Subscription,
     val pingMode: PingMode = PingMode.ProxyWarm,
@@ -277,9 +287,28 @@ data class Settings(
     val autoSpeed: Boolean = true,
     val autoSaveData: Boolean = false,
     val autoNotify: Boolean = true,
+    val wlEnabled: Boolean = false,
+    val wlMode: WhitelistBypassMode = WhitelistBypassMode.Auto,
+    val wlHome: String = AUTO_HOME,
+    val wlFree: String = AUTO_FREE,
+    val wlInterval: Int = 5,
+    val wlNotify: Boolean = true,
+    val wlServerSub: String = "",
+    val wlServerProfile: String = "",
+    val wlChainSub: String = "",
+    val wlChainProfile: String = "",
+    val wlChainSetIds: List<String> = emptyList(),
+    val wlChainRuleKeys: List<String> = emptyList(),
+    val wlChainSmartRu: Boolean = false,
     val dismissedNotices: List<String> = emptyList()
 ) {
     fun chainEntry(): Selection? = if (chain && chainSub.isNotEmpty() && chainProfile.isNotEmpty()) Selection(chainSub, chainProfile) else null
+
+    fun wlServer(): Selection? = Selection(wlServerSub, wlServerProfile).takeIf { wlServerSub.isNotEmpty() && wlServerProfile.isNotEmpty() }
+
+    fun wlChainServer(): Selection? = Selection(wlChainSub, wlChainProfile).takeIf { wlChainSub.isNotEmpty() && wlChainProfile.isNotEmpty() }
+
+    fun wlHasChainRules(): Boolean = wlChainSmartRu || sets.any { it.id in wlChainSetIds } || rules.any { it.wlKey() in wlChainRuleKeys }
 
     fun serverDnsArg(): String = when {
         serverDns != ServerDns.Custom -> serverDns.key
@@ -392,6 +421,19 @@ data class Settings(
         .put("autoSpeed", autoSpeed)
         .put("autoSaveData", autoSaveData)
         .put("autoNotify", autoNotify)
+        .put("wlEnabled", wlEnabled)
+        .put("wlMode", wlMode.key)
+        .put("wlHome", wlHome)
+        .put("wlFree", wlFree)
+        .put("wlInterval", wlInterval)
+        .put("wlNotify", wlNotify)
+        .put("wlServerSub", wlServerSub)
+        .put("wlServerProfile", wlServerProfile)
+        .put("wlChainSub", wlChainSub)
+        .put("wlChainProfile", wlChainProfile)
+        .put("wlChainSetIds", JSONArray(wlChainSetIds))
+        .put("wlChainRuleKeys", JSONArray(wlChainRuleKeys))
+        .put("wlChainSmartRu", wlChainSmartRu)
         .put("dismissedNotices", JSONArray(dismissedNotices))
 
     fun tunnelDiffers(other: Settings): Boolean = routing != other.routing || effectiveRules() != other.effectiveRules() ||
@@ -424,14 +466,28 @@ data class Settings(
 
     fun autoWlSub(sub: String, on: Boolean): Settings = copy(autoWlSubs = autoWlSubs.filter { it != sub } + if (on) listOf(sub) else emptyList(), autoWl = if (on) autoWl - sub else autoWl)
 
-    fun onlySubs(ids: Set<String>): Settings = copy(
-        autoSkipSubs = autoSkipSubs.filter { it in ids },
-        autoSkip = autoSkip.filterKeys { it in ids },
-        autoWlSubs = autoWlSubs.filter { it in ids },
-        autoWl = autoWl.filterKeys { it in ids }
-    )
+    fun onlySubs(ids: Set<String>): Settings {
+        val clearWl = wlServerSub.isNotEmpty() && wlServerSub !in ids
+        val clearChain = wlChainSub.isNotEmpty() && wlChainSub !in ids
+        return copy(
+            autoSkipSubs = autoSkipSubs.filter { it in ids },
+            autoSkip = autoSkip.filterKeys { it in ids },
+            autoWlSubs = autoWlSubs.filter { it in ids },
+            autoWl = autoWl.filterKeys { it in ids },
+            wlServerSub = if (clearWl) "" else wlServerSub,
+            wlServerProfile = if (clearWl) "" else wlServerProfile,
+            wlChainSub = if (clearChain) "" else wlChainSub,
+            wlChainProfile = if (clearChain) "" else wlChainProfile
+        )
+    }
 
-    fun serviceDiffers(other: Settings): Boolean = autoSelect != other.autoSelect || autoInterval != other.autoInterval || reserveOnlyOnWhitelists != other.reserveOnlyOnWhitelists || autoWhitelist != other.autoWhitelist ||
+    fun serviceDiffers(other: Settings): Boolean = autoSelect != other.autoSelect || autoInterval != other.autoInterval ||
+        reserveOnlyOnWhitelists != other.reserveOnlyOnWhitelists || autoWhitelist != other.autoWhitelist ||
+        wlEnabled != other.wlEnabled || wlMode != other.wlMode || wlHome != other.wlHome || wlFree != other.wlFree ||
+        wlInterval != other.wlInterval || wlNotify != other.wlNotify || wlServer() != other.wlServer() ||
+        wlChainServer() != other.wlChainServer() || wlChainSetIds != other.wlChainSetIds ||
+        wlChainRuleKeys != other.wlChainRuleKeys || wlChainSmartRu != other.wlChainSmartRu ||
+        WhitelistBypass.chainRules(this) != WhitelistBypass.chainRules(other) ||
         healthCheck != other.healthCheck || healthSec != other.healthSec || notifyDetails != other.notifyDetails || liveUpdate != other.liveUpdate || liveChip != other.liveChip ||
         background != other.background || autoUpdate != other.autoUpdate || wifiPause != other.wifiPause || lockOff != other.lockOff
 
@@ -567,6 +623,24 @@ data class Settings(
                 autoSpeed = o.optBoolean("autoSpeed", true),
                 autoSaveData = o.optBoolean("autoSaveData", false),
                 autoNotify = o.optBoolean("autoNotify", true),
+                wlEnabled = o.optBoolean("wlEnabled", false),
+                wlMode = WhitelistBypassMode.of(o.optString("wlMode")) ?: WhitelistBypassMode.Auto,
+                wlHome = o.optString("wlHome")
+                    .takeIf { o.has("wlHome") && it.isNotBlank() && it !in AUTO_HOME_OLD }
+                    ?: o.optString("autoHome", AUTO_HOME).takeIf { it.isNotBlank() && it !in AUTO_HOME_OLD }
+                    ?: AUTO_HOME,
+                wlFree = o.optString("wlFree")
+                    .takeIf { o.has("wlFree") && it.isNotBlank() }
+                    ?: o.optString("autoFree", AUTO_FREE).ifBlank { AUTO_FREE },
+                wlInterval = o.optInt("wlInterval", 5).coerceIn(1, 60),
+                wlNotify = o.optBoolean("wlNotify", true),
+                wlServerSub = o.optString("wlServerSub"),
+                wlServerProfile = o.optString("wlServerProfile"),
+                wlChainSub = o.optString("wlChainSub"),
+                wlChainProfile = o.optString("wlChainProfile"),
+                wlChainSetIds = o.optJSONArray("wlChainSetIds")?.let { a -> (0 until a.length()).map(a::optString).filter(String::isNotEmpty) }.orEmpty(),
+                wlChainRuleKeys = o.optJSONArray("wlChainRuleKeys")?.let { a -> (0 until a.length()).map(a::optString).filter(String::isNotEmpty) }.orEmpty(),
+                wlChainSmartRu = o.optBoolean("wlChainSmartRu", false),
                 dismissedNotices = o.optJSONArray("dismissedNotices")?.let { a -> (0 until a.length()).map(a::optString).filter(String::isNotEmpty) }.orEmpty()
             )
         )
@@ -601,13 +675,15 @@ data class Settings(
             if (old.killSwitch && !new.killSwitch) {
                 runCatching { dev.yzewe.rynet.vpn.RynetService.unblock(ctx) }
             }
-            if (new.effectiveRules() != old.effectiveRules()) {
+            val newChainRules = WhitelistBypass.chainRules(new)
+            val oldChainRules = WhitelistBypass.chainRules(old)
+            if (new.effectiveRules() != old.effectiveRules() || newChainRules != oldChainRules) {
                 val app = ctx.applicationContext
                 Thread {
                     runCatching {
                         val sub = Subs.selection(app)?.let { sel -> Subs.list(app).firstOrNull { it.id == sel.sub } }
                         val body = sub?.let { Subs.body(app, it.id).orEmpty() + "\n" + it.info.routing?.let { r -> GeoDat.localize(app, r) }.orEmpty() }.orEmpty()
-                        Geo.update(app, body + "\n" + new.effectiveRules())
+                        Geo.update(app, body + "\n" + new.effectiveRules() + "\n" + newChainRules)
                     }
                 }.start()
             }

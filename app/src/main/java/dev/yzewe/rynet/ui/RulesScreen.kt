@@ -217,6 +217,7 @@ fun RulesScreen(
         view.haptic(if (t.enabled) Haptic.ToggleOff else Haptic.ToggleOn)
         change(current.copy(sets = current.sets.map { if (it.id == id) it.copy(enabled = !it.enabled) else it }))
     }
+    val wlState = rememberWhitelistState(ctx)
     PageScaffold(tr("Правила", "Rules"), onBack = onBack, list = list, floatingActionButton = {
         AddMenu(
             menu,
@@ -227,6 +228,30 @@ fun RulesScreen(
             onTailscale = { tailscale = true }
         )
     }, bottom = 96.dp) {
+        if (wlState.active) {
+            item(key = "wl-active-banner") {
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .padding(bottom = 12.dp)
+                        .clip(MaterialTheme.shapes.extraLarge)
+                        .background(c.tertiaryContainer.copy(alpha = 0.45f))
+                        .padding(14.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(Glyph.Shield, null, tint = c.onTertiaryContainer, modifier = Modifier.size(20.dp))
+                    Spacer(Modifier.width(10.dp))
+                    Text(
+                        tr(
+                            "Активен обход белых списков — обычные правила на паузе, изменения сохраняются и вернутся после снятия ограничений",
+                            "Whitelist bypass is active — normal rules are paused; edits are saved and will apply once restrictions lift"
+                        ),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = c.onTertiaryContainer
+                    )
+                }
+            }
+        }
         val smart = settings.routing == RoutingMode.Smart
         val bySub = if (settings.routing == RoutingMode.Subscription) subscription ?: SubscriptionView("", emptyList(), RuleAction.Proxy) else null
         if (smart || bySub != null) {

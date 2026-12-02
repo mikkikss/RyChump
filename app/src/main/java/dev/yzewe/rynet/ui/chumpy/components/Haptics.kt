@@ -101,6 +101,5 @@ private const val POKE_INTERVAL_MILLIS = 100L
 private const val DENIED_KICK_COUNT = 3
 private const val DENIED_KICK_INTERVAL_MILLIS = 120L
 
-private fun deniedKickConstant() =
-    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) HapticFeedbackConstants.REJECT
-    else HapticFeedbackConstants.CLOCK_TICK
+private fun deniedKickConstant() = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) HapticFeedbackConstants.REJECT
+else HapticFeedbackConstants.CLOCK_TICK

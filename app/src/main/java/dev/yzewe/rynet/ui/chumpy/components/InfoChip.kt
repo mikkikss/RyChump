@@ -111,11 +111,13 @@ fun InfoChip(
     Surface(
         shape = shape,
         color = container,
-        modifier = (if (description != null) {
-            Modifier.semantics { contentDescription = description }
-        } else {
-            Modifier
-        }).then(
+        modifier = (
+            if (description != null) {
+                Modifier.semantics { contentDescription = description }
+            } else {
+                Modifier
+            }
+            ).then(
             if (onClick != null) {
                 val clickable = if (onLongClick != null) {
                     Modifier.combinedClickable(onClick = onClick, onLongClick = onLongClick)

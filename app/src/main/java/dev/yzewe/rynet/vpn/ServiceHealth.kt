@@ -56,6 +56,7 @@ import dev.yzewe.rynet.data.Subscription
 import dev.yzewe.rynet.data.TunRoutes
 import dev.yzewe.rynet.data.Tune
 import dev.yzewe.rynet.data.VpnState
+import dev.yzewe.rynet.data.WhitelistBypass
 import dev.yzewe.rynet.data.WhitelistMode
 import dev.yzewe.rynet.data.byRemarks
 import dev.yzewe.rynet.tr
@@ -98,11 +99,12 @@ internal fun RynetService.checkHealth() {
         return
     }
     var why: String? = null
+    val chain = !WhitelistBypass.isActive(this)
     for (attempt in 0 until 2) {
         if (attempt > 0) Thread.sleep(5000)
         if (gen != generation || handle == 0L) return
         val t0 = SystemClock.elapsedRealtime()
-        val r = probe(l, settings)
+        val r = probe(l, settings, chain = chain)
         if (r is Number && r.toInt() >= 0) {
             if (settings.pingMode == PingMode.Proxy) {
                 val ms = r.toInt().takeIf { it > 0 } ?: (SystemClock.elapsedRealtime() - t0).toInt()
@@ -122,7 +124,8 @@ internal fun RynetService.checkHealth() {
         return
     }
     Diag.event(this, "vpn", "state" to "dead", "error" to why)
-    if (settings.autoSelect) {
+    val wlActive = WhitelistBypass.isActive(this)
+    if (settings.autoSelect && !wlActive) {
         lastAutoSwitch = SystemClock.elapsedRealtime()
         autoCheck(AutoWhy.Dead, why)
         return
@@ -135,7 +138,7 @@ internal fun RynetService.checkHealth() {
         }
         return
     }
-    if (settings.autoSwitch && switchAway(l, why, gen, verified = true)) return
+    if (settings.autoSwitch && !wlActive && switchAway(l, why, gen, verified = true)) return
     main.post {
         if (gen != generation) return@post
         if (settings.healthNotify) notifyDead(why)
@@ -143,16 +146,16 @@ internal fun RynetService.checkHealth() {
     }
 }
 
-internal fun RynetService.probe(l: Live, settings: Settings): Any? = runCatching {
+internal fun RynetService.probe(l: Live, settings: Settings, chain: Boolean = !WhitelistBypass.isActive(this)): Any? = runCatching {
     CaRoots.ensure()
-    val tune = Tune.json(this, settings, chain = true, exit = Selection(l.sub, l.profile), servers = false).toString()
+    val tune = Tune.json(this, settings, chain = chain, exit = Selection(l.sub, l.profile), servers = false).toString()
     val body = Subs.body(this, l.sub) ?: return@runCatching null
     JSONObject(Native.ping(this, body, JSONArray(listOf(l.profile)).toString(), PingMode.Proxy.code, 1, (settings.pingTimeout * 1000).coerceAtLeast(5000), null, settings.pingUrl, tune)).opt(l.profile)
 }.getOrNull()
 
-internal fun RynetService.measurePing(l: Live, settings: Settings): Any? = runCatching {
+internal fun RynetService.measurePing(l: Live, settings: Settings, chain: Boolean = !WhitelistBypass.isActive(this)): Any? = runCatching {
     CaRoots.ensure()
-    val tune = Tune.json(this, settings, chain = true, exit = Selection(l.sub, l.profile), servers = false).toString()
+    val tune = Tune.json(this, settings, chain = chain, exit = Selection(l.sub, l.profile), servers = false).toString()
     val body = Subs.body(this, l.sub) ?: return@runCatching null
     JSONObject(
         Native.ping(

@@ -38,11 +38,10 @@ object FontRegistry {
         ),
     )
 
-    fun customFonts(context: Context): List<File> =
-        customDir(context).listFiles()
-            ?.filter { it.isFile && it.extension.lowercase() in FONT_EXTENSIONS }
-            ?.sortedBy { it.nameWithoutExtension.lowercase() }
-            ?: emptyList()
+    fun customFonts(context: Context): List<File> = customDir(context).listFiles()
+        ?.filter { it.isFile && it.extension.lowercase() in FONT_EXTENSIONS }
+        ?.sortedBy { it.nameWithoutExtension.lowercase() }
+        ?: emptyList()
 
     fun customFontFile(context: Context, id: String): File? {
         if (id.isEmpty() || id.contains('/') || id.contains(File.separatorChar)) return null
@@ -79,20 +78,18 @@ object FontRegistry {
         }
     }
 
-    fun delete(context: Context, id: String): Boolean =
-        (customFontFile(context, id)?.delete() ?: false).also { if (it) changes.value++ }
+    fun delete(context: Context, id: String): Boolean = (customFontFile(context, id)?.delete() ?: false).also { if (it) changes.value++ }
 
     private fun customDir(context: Context): File = File(context.filesDir, "fonts")
 
-    private fun queryDisplayName(context: Context, uri: Uri): String? =
-        context.contentResolver.query(uri, null, null, null, null)?.use { cursor ->
-            if (cursor.moveToFirst()) {
-                val index = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
-                if (index >= 0) cursor.getString(index) else null
-            } else {
-                null
-            }
+    private fun queryDisplayName(context: Context, uri: Uri): String? = context.contentResolver.query(uri, null, null, null, null)?.use { cursor ->
+        if (cursor.moveToFirst()) {
+            val index = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+            if (index >= 0) cursor.getString(index) else null
+        } else {
+            null
         }
+    }
 
     private val FONT_EXTENSIONS = setOf("ttf", "otf")
     private const val MAX_FONT_BYTES = 20L * 1024 * 1024

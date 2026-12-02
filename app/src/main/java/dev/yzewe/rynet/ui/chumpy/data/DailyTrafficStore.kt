@@ -1,10 +1,10 @@
 package dev.yzewe.rynet.ui.chumpy.data
 
 import android.content.Context
-import org.json.JSONArray
-import org.json.JSONObject
 import java.io.File
 import java.time.LocalDate
+import org.json.JSONArray
+import org.json.JSONObject
 
 data class DailyTraffic(val epochDay: Long, val rx: Long, val tx: Long)
 
@@ -28,8 +28,7 @@ object DailyTrafficStore {
         }.sortedBy { it.epochDay }
     }
 
-    fun addToday(context: Context, rx: Long, tx: Long): List<DailyTraffic> =
-        addDay(context, LocalDate.now().toEpochDay(), rx, tx)
+    fun addToday(context: Context, rx: Long, tx: Long): List<DailyTraffic> = addDay(context, LocalDate.now().toEpochDay(), rx, tx)
 
     @Synchronized
     fun addDay(context: Context, today: Long, rx: Long, tx: Long): List<DailyTraffic> {

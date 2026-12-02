@@ -56,6 +56,8 @@ import dev.yzewe.rynet.data.Subscription
 import dev.yzewe.rynet.data.TunRoutes
 import dev.yzewe.rynet.data.Tune
 import dev.yzewe.rynet.data.VpnState
+import dev.yzewe.rynet.data.WhitelistBypass
+import dev.yzewe.rynet.data.WhitelistBypassMode
 import dev.yzewe.rynet.data.WhitelistMode
 import dev.yzewe.rynet.data.byRemarks
 import dev.yzewe.rynet.tr
@@ -81,8 +83,14 @@ internal fun RynetService.watchNetwork() {
             val dns = systemDns(network).toString()
             synchronized(lock) { if (handle != 0L) Native.networkChanged(handle, dns) }
             Diag.event(this@watchNetwork, "net", "state" to "changed")
+            val s = Settings.load(this@watchNetwork)
+            wlHoldUntil = 0L
+            main.removeCallbacks(wlNet)
+            if (s.wlEnabled && s.wlServer() != null && s.wlMode == WhitelistBypassMode.Auto) {
+                main.postDelayed(wlNet, AUTO_NET_MS)
+            }
             main.removeCallbacks(autoNet)
-            if (Settings.load(this@watchNetwork).autoSelect) main.postDelayed(autoNet, AUTO_NET_MS)
+            if (s.autoSelect && !WhitelistBypass.isActive(this@watchNetwork)) main.postDelayed(autoNet, AUTO_NET_MS)
         }
         current = network
         underlying = network

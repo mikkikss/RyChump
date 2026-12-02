@@ -72,12 +72,12 @@ import dev.yzewe.rynet.R
 import dev.yzewe.rynet.tr
 import dev.yzewe.rynet.ui.chumpy.data.Accent
 import dev.yzewe.rynet.ui.chumpy.data.WallpaperPalette
-import kotlinx.coroutines.delay
 import kotlin.math.atan2
 import kotlin.math.cos
 import kotlin.math.min
 import kotlin.math.sin
 import kotlin.math.sqrt
+import kotlinx.coroutines.delay
 
 @Composable
 fun AccentRow(

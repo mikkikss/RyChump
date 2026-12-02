@@ -24,11 +24,15 @@ data class RuleSet(
 
     fun mihomo(target: String?): List<String> {
         val to = if (action == RuleAction.Server) target ?: return emptyList() else action.mihomo
-        fun rule(kind: RuleKind, v: String) = Rule(kind, v, action, server).mihomo(target)
+        return mihomoForced(to)
+    }
+
+    fun mihomoForced(target: String): List<String> {
+        fun rule(kind: RuleKind, v: String) = Rule(kind, v, RuleAction.Proxy).mihomoForced(target)
         return domains.mapNotNull { rule(RuleKind.Domain, it) } +
             apps.mapNotNull { rule(RuleKind.App, it) } +
             ips.mapNotNull { rule(RuleKind.Ip, it) } +
-            geosite.map { "GEOSITE,$it,$to" }
+            geosite.map { "GEOSITE,$it,$target" }
     }
 }
 

@@ -446,12 +446,11 @@ object AutoSelect {
     internal fun <T> preferring(list: List<T>, prefer: (T) -> Boolean): List<T> = list.filter(prefer).ifEmpty { list }
 
     fun evaluate(ctx: Context, s: Settings, run: Run): AutoState {
-        val every = entries(ctx, s)
-        val early = if (s.autoWhitelist != WhitelistMode.Always) every.filterNot { it.reserve } else every
+        val all = entries(ctx, s)
         val wanted = s.autoTransports.toSet()
         val prefers = { e: Entry -> transport(e.p) in wanted }
         val netName = network(ctx, run.network)
-        if (every.isEmpty()) return AutoState(System.currentTimeMillis(), NetMode.Free, netName)
+        if (all.isEmpty()) return AutoState(System.currentTimeMillis(), NetMode.Free, netName)
         val timeout = (s.pingTimeout * 1000).coerceIn(3000, 8000)
         val small = s.autoSaveData && metered(ctx, run.network)
         val batch = if (small) {
@@ -464,49 +463,13 @@ object AutoSelect {
             32
         }
 
-        val bg = Executors.newSingleThreadExecutor()
-        val probesF = bg.submit<List<Probe>> {
-            when (s.autoWhitelist) {
-                WhitelistMode.Auto -> probe(run.network, hosts(s.autoHome), hosts(s.autoFree), early = run.quick)
-                else -> emptyList()
-            }
-        }
-        val first = (order(early.filter { !it.whitelist }, run.current, prefers).take(batch) + whitelistOrder(early, run.current, prefers).take(if (small || run.light) 3 else 8)).distinctBy { it.key }
-        val res: HashMap<String, Int>
-        var probes: List<Probe>
-        try {
-            res = HashMap(ping(ctx, s, run, first, timeout))
-            probes = runCatching { probesF.get(PROBE_MS * 3L, TimeUnit.MILLISECONDS) }.getOrDefault(emptyList())
-        } finally {
-            bg.shutdownNow()
-        }
+        val first = order(all, run.current, prefers).take(batch)
+        val res = HashMap(ping(ctx, s, run, first, timeout))
 
-        var mode = when (s.autoWhitelist) {
-            WhitelistMode.Always -> NetMode.Whitelist
-            WhitelistMode.Never -> NetMode.Free
-            WhitelistMode.Auto -> classify(probes)
-        }
-        if (mode == NetMode.Whitelist && s.autoWhitelist == WhitelistMode.Auto && !run.quick) {
-            val again = probe(run.network, emptyList(), hosts(s.autoFree))
-            if (again.any { it.ok }) {
-                probes = probes.filter { it.home } + again
-                mode = NetMode.Free
-            }
-        }
-
-        val all = every.filterNot { heldBack(s, mode, it.reserve) }
-        if (all.isEmpty()) return AutoState(System.currentTimeMillis(), mode, netName, probes)
-
-        val carried = HashSet<String>()
-        val squeezed = HashSet<String>()
         fun passing(list: List<Entry>) = list.filter { (res[it.key] ?: -1) >= 0 }
         if (passing(all).isEmpty() && run.alive()) {
             val rest = all.filter { it.key !in res }
-            res += ping(ctx, s, run, (if (mode == NetMode.Free) order(rest, run.current, prefers) else whitelistOrder(rest, run.current, prefers)).take(if (small) 5 else 24), timeout)
-        }
-        if (mode == NetMode.Whitelist && run.alive()) {
-            val known = all.filter { it.whitelist && it.key !in res }.take(8)
-            if (known.isNotEmpty()) res += ping(ctx, s, run, known, timeout)
+            res += ping(ctx, s, run, order(rest, run.current, prefers).take(if (small) 5 else 24), timeout)
         }
 
         val tries = HashMap<String, MutableList<Int>>()
@@ -519,17 +482,6 @@ object AutoSelect {
                 ping(ctx, s, run, lead, timeout).forEach { (k, v) -> tries.getOrPut(k) { mutableListOf() } += v }
             }
         }
-        if (mode == NetMode.Whitelist && run.alive()) {
-            fun best(e: Entry) = tries[e.key].orEmpty().filter { it >= 0 }.minOrNull() ?: Int.MAX_VALUE
-            var left = passing(all).sortedWith(compareBy<Entry> { if (it.whitelist) 0 else 1 }.thenBy { if (it.sel == run.current) 0 else 1 }.thenBy(::best))
-            repeat(3) {
-                if (left.isEmpty() || carried.isNotEmpty() || !run.alive()) return@repeat
-                val chunk = left.take(if (small) 3 else 6)
-                left = left.drop(chunk.size)
-                carry(ctx, s, run, chunk, timeout).forEach { (k, v) -> if (v == Carry.Ok) carried += k else squeezed += k }
-            }
-        }
-        fun visible(e: Entry): List<Int> = if (e.key in squeezed) listOf(-1) else tries[e.key].orEmpty()
         val speeds = if (s.autoSpeed) SpeedTest.history(ctx).groupBy { it.name }.mapValues { (_, v) -> v.first().download } else emptyMap()
 
         fun score(e: Entry): Int {
@@ -540,27 +492,11 @@ object AutoSelect {
             val loss = (t.size - ok.size) * LOSS_MS
             val fast = speeds[e.p.name]?.let { (it / 5).toInt().coerceIn(0, 40) } ?: 0
             val pin = if (s.autoPins && e.pinned) PIN_MS else 0
-            val bypass = if (mode == NetMode.Free && e.bypass) WHITELIST_PENALTY else 0
-            return median + loss - fast - pin + bypass
+            return median + loss - fast - pin
         }
 
-        val marks = s.autoWlMarked
-        fun rank(e: Entry) = (
-            if (e.key in carried) {
-                0
-            } else if (e.key in squeezed) {
-                4
-            } else {
-                2
-            }
-            ) + when (mode) {
-            NetMode.Whitelist -> if (!marks || e.whitelist) 0 else 1
-            NetMode.Free -> if (e.bypass) 1 else 0
-            NetMode.Offline -> 0
-        }
         val answered = passing(all)
-        val top = answered.minOfOrNull(::rank)
-        val ranked = answered.filter { rank(it) == top }.map { it to score(it) }.sortedBy { it.second }
+        val ranked = answered.map { it to score(it) }.sortedBy { it.second }
         val pool = preferring(ranked) { prefers(it.first) }
         val best = pool.firstOrNull()
         val cur = pool.firstOrNull { it.first.sel == run.current }
@@ -572,29 +508,20 @@ object AutoSelect {
             switches(best.second, cur.second, s.autoMargin, samples(best.first), samples(cur.first)) -> best.first.sel
             else -> cur.first.sel
         }
-        if (mode == NetMode.Whitelist) {
-            val tried = all.filter { it.key in res }
-            learn(
-                ctx,
-                tried.filter { it.key in carried }.map { sig(it.p) }.distinct(),
-                tried.filter { (res[it.key] ?: -1) < 0 }.map { sig(it.p) }.distinct(),
-                tried.filter { it.key in squeezed }.map { sig(it.p) }.distinct()
-            )
-        }
         all.filter { it.key in tries }.groupBy { it.sub.id }.forEach { (sub, list) ->
             runCatching {
-                Pings.merge(ctx, sub, list.associate { e -> e.p.remarks to visible(e).filter { it >= 0 }.sorted().let { if (it.isEmpty()) Pings.TIMEOUT else it[it.size / 2] } })
+                Pings.merge(ctx, sub, list.associate { e -> e.p.remarks to tries[e.key].orEmpty().filter { it >= 0 }.sorted().let { if (it.isEmpty()) Pings.TIMEOUT else it[it.size / 2] } })
             }
         }
 
         val shown = res.keys.mapNotNull { k -> all.firstOrNull { it.key == k } }
             .map { e ->
-                val ms = visible(e).filter { it >= 0 }.sorted().let { if (it.isEmpty()) -1 else it[it.size / 2] }
-                Candidate(e.sub.id, e.p.remarks, e.p.name, e.p.flag, e.sub.info.title.orEmpty(), ms, score(e), e.whitelist, e.yes, pool = true)
+                val ms = tries[e.key].orEmpty().filter { it >= 0 }.sorted().let { if (it.isEmpty()) -1 else it[it.size / 2] }
+                Candidate(e.sub.id, e.p.remarks, e.p.name, e.p.flag, e.sub.info.title.orEmpty(), ms, score(e), whitelist = false, learned = false, pool = true)
             }
             .sortedWith(compareBy<Candidate> { if (it.ok) 0 else 1 }.thenBy { it.score })
             .take(12)
-        return AutoState(System.currentTimeMillis(), mode, netName, probes, shown, all.size, chosen)
+        return AutoState(System.currentTimeMillis(), NetMode.Free, netName, emptyList(), shown, all.size, chosen)
     }
 
     fun freeAgain(s: Settings, network: Network?): Boolean = s.autoWhitelist == WhitelistMode.Auto && probe(network, emptyList(), hosts(s.autoFree)).any { it.ok }

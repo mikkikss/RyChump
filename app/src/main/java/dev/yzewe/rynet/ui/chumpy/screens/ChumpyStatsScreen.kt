@@ -98,9 +98,6 @@ import dev.yzewe.rynet.ui.chumpy.wallpapers.LocalPageOnStage
 import dev.yzewe.rynet.ui.chumpy.wallpapers.ReportBarCoverage
 import dev.yzewe.rynet.ui.chumpy.wallpapers.withSurfaceOpacity
 import dev.yzewe.rynet.vpn.RynetService
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
 import java.time.LocalDate
 import java.time.format.TextStyle
@@ -110,6 +107,9 @@ import kotlin.math.ceil
 import kotlin.math.ln
 import kotlin.math.pow
 import kotlin.math.roundToInt
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 
 private const val STATS_WINDOW_MILLIS = 15 * 60_000L
 private const val BUCKET_MILLIS = 15_000L
@@ -682,12 +682,11 @@ private fun formatBytes(bytes: Long): String {
     }
 }
 
-private fun trimDecimal(value: Double): String =
-    if (value < 10.0) {
-        String.format(Locale.getDefault(), "%.1f", value)
-    } else {
-        ceil(value).toInt().toString()
-    }
+private fun trimDecimal(value: Double): String = if (value < 10.0) {
+    String.format(Locale.getDefault(), "%.1f", value)
+} else {
+    ceil(value).toInt().toString()
+}
 
 internal fun formatRate(bytesPerSec: Long): String = formatBytes(bytesPerSec) + "/s"
 

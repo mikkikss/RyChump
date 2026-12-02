@@ -44,12 +44,12 @@ import dev.yzewe.rynet.ui.chumpy.data.WallpaperRegistry
 import dev.yzewe.rynet.ui.chumpy.theme.LocalDarkTheme
 import dev.yzewe.rynet.ui.chumpy.theme.LocalUiSettings
 import dev.yzewe.rynet.ui.chumpy.theme.backdropScheme
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.IOException
 import java.lang.ref.WeakReference
 import kotlin.math.roundToInt
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 val LocalSurfaceOpacity = staticCompositionLocalOf { 1f }
 val LocalHasWallpaper = staticCompositionLocalOf { false }
@@ -73,11 +73,9 @@ fun ReportBarCoverage(covered: Boolean, underlaid: Boolean = covered) {
 @Composable
 fun Color.withSurfaceOpacity(): Color = copy(alpha = LocalSurfaceOpacity.current)
 
-fun wallpaperZoomTarget(blurSetting: Float): Float =
-    1f + (WALLPAPER_ZOOM - 1f) * (1f + blurSetting)
+fun wallpaperZoomTarget(blurSetting: Float): Float = 1f + (WALLPAPER_ZOOM - 1f) * (1f + blurSetting)
 
-fun backdropTooDark(wallpaperLuminance: Float, dim: Float, scrim: Color): Boolean =
-    (1f - dim) * wallpaperLuminance + dim * scrim.luminance() < 0.5f
+fun backdropTooDark(wallpaperLuminance: Float, dim: Float, scrim: Color): Boolean = (1f - dim) * wallpaperLuminance + dim * scrim.luminance() < 0.5f
 
 @Composable
 internal fun rememberDecodedWallpaper(): DecodedWallpaper? {
@@ -87,7 +85,12 @@ internal fun rememberDecodedWallpaper(): DecodedWallpaper? {
     val revision by WallpaperRegistry.version.collectAsStateWithLifecycle()
     return produceState<DecodedWallpaper?>(null, revision) {
         val file = WallpaperRegistry.current(context)
-        value = withContext(Dispatchers.IO) { file?.let(::decodeWallpaper) ?: run { releaseWallpaperCache(); null } }
+        value = withContext(Dispatchers.IO) {
+            file?.let(::decodeWallpaper) ?: run {
+                releaseWallpaperCache()
+                null
+            }
+        }
     }.value
 }
 
@@ -215,7 +218,9 @@ private fun decodeWallpaperUncached(file: File): DecodedWallpaper? {
         var sample = 1
         while (maxOf(bounds.outWidth, bounds.outHeight) / sample > MAX_DECODE_DIM ||
             bounds.outWidth.toLong() * bounds.outHeight / sample / sample > MAX_DECODE_PIXELS
-        ) sample *= 2
+        ) {
+            sample *= 2
+        }
         inSampleSize = sample
     }
     var bitmap = BitmapFactory.decodeFile(file.absolutePath, options) ?: return null

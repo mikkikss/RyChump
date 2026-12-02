@@ -121,8 +121,7 @@ private const val INDICATOR_LIFT = 0.2f
 private const val BAR_UNDERLAY_SHARE = 0.25f
 
 @Composable
-private fun underlayDepth(): Float =
-    with(LocalDensity.current) { (BarVerticalPadding + BarHeight * BAR_UNDERLAY_SHARE).toPx() }
+private fun underlayDepth(): Float = with(LocalDensity.current) { (BarVerticalPadding + BarHeight * BAR_UNDERLAY_SHARE).toPx() }
 
 @Composable
 fun rememberContentUnderBar(scroll: ScrollState): State<Boolean> {
@@ -239,8 +238,10 @@ private fun FloatingMainBar(
 ) {
     val motion = MaterialTheme.motionScheme
     BoxWithConstraints {
-        val labelBudget = (maxWidth - floatingBarMargin() * 2 - BarHeight - 12.dp -
-            (BarHeight - ItemHeight) - ItemHeight * 3 - 8.dp).coerceAtLeast(0.dp)
+        val labelBudget = (
+            maxWidth - floatingBarMargin() * 2 - BarHeight - 12.dp -
+                (BarHeight - ItemHeight) - ItemHeight * 3 - 8.dp
+            ).coerceAtLeast(0.dp)
         Row(
             modifier = Modifier
                 .navigationBarsPadding()
@@ -469,20 +470,18 @@ private fun homeBarItemColors(): NavigationBarItemColors {
     )
 }
 
-fun Modifier.recordBehindBar(layer: GraphicsLayer, on: Boolean): Modifier =
-    if (on) {
-        drawWithContent {
-            layer.record { this@drawWithContent.drawContent() }
-            drawLayer(layer)
-        }
-    } else {
-        this
+fun Modifier.recordBehindBar(layer: GraphicsLayer, on: Boolean): Modifier = if (on) {
+    drawWithContent {
+        layer.record { this@drawWithContent.drawContent() }
+        drawLayer(layer)
     }
+} else {
+    this
+}
 
-private fun AnimatedContentTransitionScope<Boolean>.morph(motion: MotionScheme): ContentTransform =
-    (fadeIn(motion.defaultEffectsSpec()) + scaleIn(motion.defaultSpatialSpec(), initialScale = 0.6f))
-        .togetherWith(fadeOut(motion.fastEffectsSpec()) + scaleOut(motion.fastSpatialSpec(), targetScale = 0.6f))
-        .using(SizeTransform(clip = true) { _, _ -> motion.defaultSpatialSpec() })
+private fun AnimatedContentTransitionScope<Boolean>.morph(motion: MotionScheme): ContentTransform = (fadeIn(motion.defaultEffectsSpec()) + scaleIn(motion.defaultSpatialSpec(), initialScale = 0.6f))
+    .togetherWith(fadeOut(motion.fastEffectsSpec()) + scaleOut(motion.fastSpatialSpec(), targetScale = 0.6f))
+    .using(SizeTransform(clip = true) { _, _ -> motion.defaultSpatialSpec() })
 
 @Composable
 private fun BarSurface(
@@ -662,18 +661,17 @@ private fun greedyTap(onClick: () -> Unit): GreedyTap {
 }
 
 @Composable
-private fun Modifier.pressProofTap(tap: GreedyTap): Modifier =
-    pointerInput(Unit) {
-        awaitEachGesture {
-            awaitFirstDown(requireUnconsumed = false)
-            while (true) {
-                val event = awaitPointerEvent()
-                if (event.changes.none { it.pressed }) break
-            }
-            if (!tap.handled) tap.onClick()
-            tap.handled = false
+private fun Modifier.pressProofTap(tap: GreedyTap): Modifier = pointerInput(Unit) {
+    awaitEachGesture {
+        awaitFirstDown(requireUnconsumed = false)
+        while (true) {
+            val event = awaitPointerEvent()
+            if (event.changes.none { it.pressed }) break
         }
+        if (!tap.handled) tap.onClick()
+        tap.handled = false
     }
+}
 
 @Composable
 private fun RoundBarButton(

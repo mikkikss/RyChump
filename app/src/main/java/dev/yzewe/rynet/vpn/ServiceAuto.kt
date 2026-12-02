@@ -56,6 +56,7 @@ import dev.yzewe.rynet.data.Subscription
 import dev.yzewe.rynet.data.TunRoutes
 import dev.yzewe.rynet.data.Tune
 import dev.yzewe.rynet.data.VpnState
+import dev.yzewe.rynet.data.WhitelistBypass
 import dev.yzewe.rynet.data.WhitelistMode
 import dev.yzewe.rynet.data.byRemarks
 import dev.yzewe.rynet.tr
@@ -83,10 +84,7 @@ internal fun RynetService.forWhitelists(s: Settings, sub: String, title: String?
     return (mark ?: (yes || AutoSelect.namedForWhitelists(p.remarks, title))) || yes
 }
 
-internal fun RynetService.autoDelay(s: Settings, mode: NetMode?): Long? {
-    val full = s.autoInterval.takeIf { it > 0 }?.let { it * 60_000L }
-    return if (mode == NetMode.Whitelist && s.autoWhitelist == WhitelistMode.Auto) minOf(full ?: Long.MAX_VALUE, AUTO_WHITELIST_MS) else full
-}
+internal fun RynetService.autoDelay(s: Settings): Long? = s.autoInterval.takeIf { it > 0 }?.let { it * 60_000L }
 
 internal fun RynetService.autoPrepare(names: List<String>) {
     if (synchronized(lock) { tun != null || handle != 0L }) Native.addHosts(resolveHosts(names, budgetMs = PING_HOSTS_MS).toString())
@@ -96,6 +94,7 @@ internal fun RynetService.autoService(): VpnService? = if (synchronized(lock) { 
 
 internal fun RynetService.autoPick(requested: Selection, gen: Int): Selection {
     val s = Settings.load(this)
+    if (WhitelistBypass.isActive(this)) return requested
     val t0 = SystemClock.elapsedRealtime()
     autoWasOn = true
     val prev = AutoSelect.load(this)
@@ -108,9 +107,9 @@ internal fun RynetService.autoPick(requested: Selection, gen: Int): Selection {
         AutoSelect.publish(this, (prev ?: AutoState()).copy(running = false))
         return requested
     }
-    AutoSelect.publish(this, st.copy(next = System.currentTimeMillis() + (autoDelay(s, st.mode) ?: 0L).coerceAtMost(24 * 3_600_000L)))
+    AutoSelect.publish(this, st.copy(next = System.currentTimeMillis() + (autoDelay(s) ?: 0L).coerceAtMost(24 * 3_600_000L)))
     val to = st.chosen ?: return requested
-    Diag.event(this, "auto", "state" to "picked", "mode" to st.mode.key, "to" to to.profile, "pool" to st.total, "ms" to SystemClock.elapsedRealtime() - t0)
+    Diag.event(this, "auto", "state" to "picked", "to" to to.profile, "pool" to st.total, "ms" to SystemClock.elapsedRealtime() - t0)
     if (gen == generation && to != requested) {
         Subs.select(this, to)
         VpnState.publish(this, VpnState(Status.Connecting, to.profile))
@@ -120,6 +119,7 @@ internal fun RynetService.autoPick(requested: Selection, gen: Int): Selection {
 
 internal fun RynetService.autoCheck(why: AutoWhy, error: String? = null) {
     val l = live ?: return
+    if (WhitelistBypass.isActive(this)) return
     val gen = generation
     if (!autoRunning.compareAndSet(false, true)) {
         if (why != AutoWhy.Periodic) autoAgain = why
@@ -144,32 +144,28 @@ internal fun RynetService.autoCheck(why: AutoWhy, error: String? = null) {
 
 internal fun RynetService.autoRun(l: Live, gen: Int, why: AutoWhy, error: String?) {
     val s = Settings.load(this)
-    if (!s.autoSelect) return
+    if (!s.autoSelect || WhitelistBypass.isActive(this)) return
     val failed = why == AutoWhy.Failing || why == AutoWhy.Dead
     val prev = AutoSelect.load(this) ?: AutoState()
     fun later() {
         main.post {
             if (gen != generation) return@post
             main.removeCallbacks(autoTick)
-            autoDelay(Settings.load(this), AutoSelect.load(this)?.mode)?.let { main.postDelayed(autoTick, it) }
+            val nowSettings = Settings.load(this)
+            if (nowSettings.autoSelect && !WhitelistBypass.isActive(this)) {
+                autoDelay(nowSettings)?.let { main.postDelayed(autoTick, it) }
+            }
         }
     }
     if (!failed && why != AutoWhy.Asked && getSystemService(PowerManager::class.java).isDeviceIdleMode) return later()
     if (why == AutoWhy.Periodic && !getSystemService(PowerManager::class.java).isInteractive) {
         if (!autoDeferred) Diag.event(this, "auto", "state" to "deferred")
         autoDeferred = true
-        AutoSelect.publish(this, prev.copy(next = System.currentTimeMillis() + (autoDelay(s, prev.mode) ?: 0L)))
+        AutoSelect.publish(this, prev.copy(next = System.currentTimeMillis() + (autoDelay(s) ?: 0L)))
         return later()
     }
     autoDeferred = false
     val net = underlying()
-    if (why == AutoWhy.Periodic && prev.mode == NetMode.Whitelist) {
-        val dueFull = s.autoInterval > 0 && SystemClock.elapsedRealtime() - autoFullAt >= s.autoInterval * 60_000L
-        if (!dueFull && !AutoSelect.freeAgain(s, net)) {
-            AutoSelect.publish(this, prev.copy(next = System.currentTimeMillis() + (autoDelay(s, prev.mode) ?: 0L)))
-            return later()
-        }
-    }
     val current = Selection(l.sub, l.profile)
     AutoSelect.publish(this, prev.copy(running = true))
     val light = why == AutoWhy.Periodic && SystemClock.elapsedRealtime() - autoDeepAt < AUTO_DEEP_MS
@@ -177,11 +173,11 @@ internal fun RynetService.autoRun(l: Live, gen: Int, why: AutoWhy, error: String
     trimSoon()
     if (!light) autoDeepAt = SystemClock.elapsedRealtime()
     autoFullAt = SystemClock.elapsedRealtime()
-    if (gen != generation) return
-    AutoSelect.publish(this, st.copy(next = System.currentTimeMillis() + (autoDelay(s, st.mode) ?: 0L)))
+    if (gen != generation || WhitelistBypass.isActive(this)) return
+    AutoSelect.publish(this, st.copy(next = System.currentTimeMillis() + (autoDelay(s) ?: 0L)))
     val to = st.chosen
-    val held = !failed && why != AutoWhy.Asked && SystemClock.elapsedRealtime() < autoHoldUntil && st.mode == prev.mode
-    Diag.event(this, "auto", "state" to "checked", "why" to why.name.lowercase(), "mode" to st.mode.key, "from" to l.profile, "to" to (to?.profile ?: ""), "held" to held, "light" to light)
+    val held = !failed && why != AutoWhy.Asked && SystemClock.elapsedRealtime() < autoHoldUntil
+    Diag.event(this, "auto", "state" to "checked", "why" to why.name.lowercase(), "from" to l.profile, "to" to (to?.profile ?: ""), "held" to held, "light" to light)
     if (to == null || to == current || held) {
         if (to == null && failed) {
             main.post {
@@ -194,7 +190,7 @@ internal fun RynetService.autoRun(l: Live, gen: Int, why: AutoWhy, error: String
         return later()
     }
     main.post {
-        if (gen != generation) return@post
+        if (gen != generation || WhitelistBypass.isActive(this)) return@post
         Subs.select(this, to)
         if (s.autoNotify) notifyAuto(prev, st, current, to, failed)
         connect(to)
@@ -233,14 +229,6 @@ internal fun RynetService.notifyAuto(prev: AutoState, st: AutoState, from: Selec
     val fromName = c.firstOrNull { it.selection == from }?.name ?: from.profile
     val fromMs = c.firstOrNull { it.selection == from }?.ms?.takeIf { it >= 0 }
     val (title, text) = when {
-        st.mode == NetMode.Whitelist && prev.mode != NetMode.Whitelist ->
-            tr("Похоже, включили белые списки", "Looks like whitelists are on") to
-                tr("Зарубежные сайты не открываются напрямую. Переключился на «$toName»$toMs.", "Foreign sites don't open directly. Switched to \"$toName\"$toMs.")
-
-        st.mode == NetMode.Free && prev.mode == NetMode.Whitelist ->
-            tr("Обычный интернет вернулся", "Open internet is back") to
-                tr("Зарубежные сайты снова открываются. Переключился на «$toName»$toMs.", "Foreign sites open again. Switched to \"$toName\"$toMs.")
-
         failed -> tr("«$fromName» не отвечает", "\"$fromName\" isn't responding") to tr("Переключился на «$toName»$toMs.", "Switched to \"$toName\"$toMs.")
 
         else -> tr("Нашёлся сервер быстрее", "Found a faster server") to
