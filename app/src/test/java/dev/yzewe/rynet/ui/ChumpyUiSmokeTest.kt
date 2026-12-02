@@ -1,0 +1,501 @@
+package dev.yzewe.rynet.ui
+
+import android.content.Context
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithText
+import androidx.test.core.app.ApplicationProvider
+import dev.yzewe.rynet.data.AppIcon
+import dev.yzewe.rynet.data.Group
+import dev.yzewe.rynet.data.Profile
+import dev.yzewe.rynet.data.Selection
+import dev.yzewe.rynet.data.ServerInfo
+import dev.yzewe.rynet.data.Settings
+import dev.yzewe.rynet.data.Status
+import dev.yzewe.rynet.data.Sub
+import dev.yzewe.rynet.data.SubInfo
+import dev.yzewe.rynet.data.ThemeMode
+import dev.yzewe.rynet.data.VpnState
+import dev.yzewe.rynet.data.caption
+import dev.yzewe.rynet.ui.chumpy.components.countryFlagEmoji
+import dev.yzewe.rynet.ui.chumpy.components.splitLeadingEmoji
+import dev.yzewe.rynet.ui.chumpy.components.splitLeadingFlag
+import dev.yzewe.rynet.ui.chumpy.components.splitLeadingPrideFlag
+import dev.yzewe.rynet.ui.chumpy.components.PrideFlag
+import dev.yzewe.rynet.ui.chumpy.data.Accent
+import dev.yzewe.rynet.ui.chumpy.data.ChumpyUiSettings
+import dev.yzewe.rynet.ui.chumpy.data.ChumpyUiStore
+import dev.yzewe.rynet.ui.chumpy.data.CustomIconStore
+import dev.yzewe.rynet.ui.chumpy.data.DailyTrafficStore
+import org.junit.Assert.assertFalse
+import dev.yzewe.rynet.ui.chumpy.data.FlagStyle
+import dev.yzewe.rynet.ui.chumpy.data.GreetingMode
+import dev.yzewe.rynet.ui.chumpy.data.HomeStyle
+import dev.yzewe.rynet.ui.chumpy.screens.ChumpyAboutScreen
+import dev.yzewe.rynet.ui.chumpy.screens.ChumpyConnectionScreen
+import dev.yzewe.rynet.ui.chumpy.screens.ChumpyHomeScreen
+import dev.yzewe.rynet.ui.chumpy.screens.ChumpyHomeState
+import dev.yzewe.rynet.ui.chumpy.screens.ChumpyInterfaceScreen
+import dev.yzewe.rynet.ui.chumpy.screens.ChumpyServersScreen
+import dev.yzewe.rynet.ui.chumpy.screens.ChumpyStatsScreen
+import dev.yzewe.rynet.ui.chumpy.theme.ChumpyTheme
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
+
+@RunWith(RobolectricTestRunner::class)
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+@Config(sdk = [35], qualifiers = "ru-w360dp-h800dp-mdpi")
+class ChumpyUiSmokeTest {
+    @get:Rule
+    val rule = createComposeRule()
+
+    @Test
+    fun chumpyUiStoreRoundTripsAllPreferences() {
+        val ctx = ApplicationProvider.getApplicationContext<Context>()
+        ChumpyUiStore.update(ctx) {
+            ChumpyUiSettings(
+                themeMode = ThemeMode.Amoled,
+                accent = Accent.BLUE,
+                slowAnimations = true,
+                simpleTransitions = true,
+                grayscaleOffline = true,
+                hapticFeedback = false,
+                hideIp = true,
+                maskAddresses = true,
+                flagStyle = FlagStyle.SYSTEM,
+                emojiStickers = false,
+                wallpaperDim = 0.25f,
+                wallpaperBlur = 0.50f,
+                surfaceOpacity = 0.75f,
+                navigationBarBlur = true,
+                wallpaperUserScale = 1f,
+                statsIntervalSec = 5,
+                appBrandTitle = "MyVPN",
+                appSubtitle = "Custom core",
+                greetingMode = GreetingMode.CUSTOM,
+                customGreeting = "Привет!",
+                greetingMorning = "Бодрое утро",
+                greetingAfternoon = "Продуктивный день",
+                greetingEvening = "Уютный вечер",
+                greetingNight = "Спокойная ночь",
+                statusConnectedText = "В сети",
+                statusDisconnectedText = "Отдыхает",
+                statusConnectingText = "Стартуем",
+                homeStyle = HomeStyle.RYNET,
+                showHomeBrand = false,
+                showHomeUptime = false,
+                showHomePing = false,
+                showHomeSpeed = true,
+                showHomeLoss = false,
+                showHomeCustomIcon = true,
+                customIconInNotification = false,
+            )
+        }
+        val saved = ChumpyUiStore.current(ctx)
+        assertEquals(ThemeMode.Amoled, saved.themeMode)
+        assertEquals(Accent.BLUE, saved.accent)
+        assertTrue(saved.slowAnimations)
+        assertTrue(saved.simpleTransitions)
+        assertTrue(saved.grayscaleOffline)
+        assertTrue(saved.maskAddresses)
+        assertTrue(saved.hideIp)
+        assertTrue(saved.navigationBarBlur)
+        assertEquals(FlagStyle.SYSTEM, saved.flagStyle)
+        assertEquals(5, saved.statsIntervalSec)
+        assertEquals(0.75f, saved.surfaceOpacity, 0.001f)
+        assertEquals("MyVPN", saved.appBrandTitle)
+        assertEquals("Custom core", saved.appSubtitle)
+        assertEquals(GreetingMode.CUSTOM, saved.greetingMode)
+        assertEquals("Привет!", saved.customGreeting)
+        assertEquals("Бодрое утро", saved.greetingMorning)
+        assertEquals("Продуктивный день", saved.greetingAfternoon)
+        assertEquals("Уютный вечер", saved.greetingEvening)
+        assertEquals("Спокойная ночь", saved.greetingNight)
+        assertEquals("В сети", saved.statusConnectedText)
+        assertEquals("Отдыхает", saved.statusDisconnectedText)
+        assertEquals("Стартуем", saved.statusConnectingText)
+        assertEquals(HomeStyle.RYNET, saved.homeStyle)
+        assertEquals(false, saved.showHomeBrand)
+        assertEquals(false, saved.showHomeUptime)
+        assertEquals(false, saved.showHomePing)
+        assertTrue(saved.showHomeSpeed)
+        assertEquals(false, saved.showHomeLoss)
+        assertTrue(saved.showHomeCustomIcon)
+        assertEquals(false, saved.customIconInNotification)
+    }
+
+    @Test
+    fun dailyTrafficStoreRecordsAndAggregates() {
+        val ctx = ApplicationProvider.getApplicationContext<Context>()
+        val week = DailyTrafficStore.addToday(ctx, rx = 1_500_000L, tx = 500_000L)
+        assertTrue(week.isNotEmpty())
+        val totalRx = week.sumOf { it.rx }
+        val totalTx = week.sumOf { it.tx }
+        assertTrue(totalRx >= 1_500_000L)
+        assertTrue(totalTx >= 500_000L)
+    }
+
+    @Test
+    fun flagAndStickerSplittersParseProfileNames() {
+        assertEquals("\uD83C\uDDEB\uD83C\uDDEE", countryFlagEmoji("FI"))
+
+        val (pride, restPride) = splitLeadingPrideFlag("\uD83C\uDFF3\uFE0F\u200D\uD83C\uDF08 Pride Server")
+        assertEquals(PrideFlag.RAINBOW, pride)
+        assertEquals("Pride Server", restPride)
+
+        val (flag, restFlag) = splitLeadingFlag("\uD83C\uDDF3\uD83C\uDDF1 \uD83D\uDD25 Нидерланды")
+        assertEquals("\uD83C\uDDF3\uD83C\uDDF1", flag)
+        val (stickers, clean) = splitLeadingEmoji(restFlag)
+        assertEquals(listOf("\uD83D\uDD25"), stickers)
+        assertEquals("Нидерланды", clean)
+    }
+
+    @Test
+    fun homeScreenRendersConnectedAndDisconnected() {
+        val sampleProfile = Profile(
+            remarks = "finland-1",
+            name = "🇫🇮 Финляндия",
+            flag = "🇫🇮",
+            group = Group.Main,
+            kind = "VLESS",
+            supported = true,
+            hosts = listOf("fi.example.com"),
+            server = "fi.example.com",
+        )
+        val subInfo = SubInfo(
+            url = "https://sub.example.com/1",
+            title = "Invisible Shrimp",
+            download = 1024L * 1024L * 500L,
+            upload = 1024L * 1024L * 100L,
+            total = 0L,
+            expire = (System.currentTimeMillis() / 1000L) + 30 * 86_400L,
+            updatedAt = System.currentTimeMillis(),
+            updateIntervalHours = 12,
+        )
+        rule.mainClock.autoAdvance = false
+        rule.setContent {
+            ChumpyTheme(ChumpyUiSettings(themeMode = ThemeMode.Amoled)) {
+                ChumpyHomeScreen(
+                    state = ChumpyHomeState(
+                        subscriptionName = "Invisible Shrimp",
+                        sub = subInfo,
+                        vpn = VpnState(status = Status.On, since = System.currentTimeMillis() - 15_000L, ping = 57),
+                        profile = sampleProfile,
+                        ping = 57,
+                    ),
+                    onToggle = {},
+                    onOpenServers = {},
+                    onPingCurrent = {},
+                    onOpenStats = {},
+                    onOpenAutoWhy = {},
+                    onOpenChain = {},
+                    onGeoDownload = {},
+                    onDismissAlert = {},
+                    onDismissUiError = {},
+                )
+            }
+        }
+        rule.mainClock.advanceTimeBy(500)
+        rule.onNodeWithText("RyChump").assertIsDisplayed()
+        rule.onNodeWithText("Финляндия").assertIsDisplayed()
+        rule.onNodeWithText("Подключено").assertIsDisplayed()
+    }
+
+    @Test
+    fun serversScreenRendersSubscriptionAndServerRows() {
+        val sub = Sub(
+            id = "sub1",
+            info = SubInfo(
+                url = "https://sub.example.com/1",
+                title = "Invisible Shrimp",
+                download = 500_000_000L,
+                upload = 100_000_000L,
+                total = 0L,
+                expire = (System.currentTimeMillis() / 1000L) + 30 * 86_400L,
+                updatedAt = System.currentTimeMillis(),
+                updateIntervalHours = 24,
+            ),
+        )
+        val profiles = listOf(
+            Profile("fi", "🇫🇮 Финляндия", "🇫🇮", Group.Main, "VLESS", true, listOf("fi.example.com"), server = "fi.example.com"),
+            Profile("de", "🇩🇪 Германия", "🇩🇪", Group.Main, "VLESS", true, listOf("de.example.com"), server = "de.example.com"),
+        )
+        rule.mainClock.autoAdvance = false
+        rule.setContent {
+            ChumpyTheme(ChumpyUiSettings(themeMode = ThemeMode.Dark)) {
+                ChumpyServersScreen(
+                    subs = listOf(sub),
+                    shownSubId = "sub1",
+                    selection = Selection("sub1", "fi"),
+                    profiles = profiles,
+                    pings = mapOf("fi" to 57, "de" to 62),
+                    pingErrors = emptyMap(),
+                    pinging = false,
+                    pingProgress = 0 to 0,
+                    waiting = { false },
+                    refreshingIds = emptySet(),
+                    tunnelUp = false,
+                    settings = Settings(pins = mapOf("sub1" to listOf("fi"))),
+                    iconEpoch = 0,
+                    onShowSub = {},
+                    onRefreshSub = {},
+                    onEditSub = {},
+                    onCopyAllServers = {},
+                    onRemoveDead = {},
+                    onDeleteSub = {},
+                    onOpenSubRules = {},
+                    onAddInput = { _, _ -> },
+                    onSelectProfile = { _, _ -> },
+                    onPingSub = { _, _ -> },
+                    onPingOne = { _, _ -> },
+                    onStopPing = {},
+                    onSpeedTest = {},
+                    onTogglePin = { _, _, _ -> },
+                    onSetChainEntry = {},
+                    onOpenAutoWhy = {},
+                    onToggleAuto = {},
+                    onUpdateSettings = {},
+                    onDisconnect = {},
+                    serverPrefs = null,
+                    localEdit = null,
+                )
+            }
+        }
+        rule.mainClock.advanceTimeBy(500)
+        rule.onNodeWithText("Invisible Shrimp").assertIsDisplayed()
+        rule.onNodeWithText("Финляндия").assertIsDisplayed()
+        rule.onNodeWithText("Германия").assertIsDisplayed()
+    }
+
+    @Test
+    fun statsAndSettingsScreensRenderWithoutCrash() {
+        rule.mainClock.autoAdvance = false
+        rule.setContent {
+            ChumpyTheme(ChumpyUiSettings(themeMode = ThemeMode.Light)) {
+                ChumpyStatsScreen(
+                    tunnelUp = false,
+                    intervalSec = 1,
+                    onCycleInterval = {},
+                    onOpenSpeed = {},
+                    onOpenDiag = {},
+                )
+            }
+        }
+        rule.mainClock.advanceTimeBy(500)
+        rule.onNodeWithText("Эта неделя").assertIsDisplayed()
+        rule.onNodeWithText("Трафик").assertIsDisplayed()
+        rule.onNodeWithText("Потери пакетов").assertIsDisplayed()
+    }
+
+    @Test
+    fun settingsScreensRenderAllThreeCategories() {
+        rule.mainClock.autoAdvance = false
+        rule.setContent {
+            ChumpyTheme(ChumpyUiSettings(themeMode = ThemeMode.Dark)) {
+                ChumpyInterfaceScreen(
+                    uiSettings = ChumpyUiSettings(),
+                    settings = Settings(),
+                    onUiChange = {},
+                    onUpdateSettings = {},
+                    onOpenWallpapers = {},
+                )
+            }
+        }
+        rule.mainClock.advanceTimeBy(500)
+        rule.onNodeWithText("Цвета").assertIsDisplayed()
+        rule.onNodeWithText("Обои").assertIsDisplayed()
+        rule.onNodeWithText("Стиль главного экрана").assertExists()
+        rule.onNodeWithText("Надписи и приветствия").assertExists()
+        rule.onNodeWithText("Все серверы одним списком").assertExists()
+        rule.onNodeWithText("Подпись под серверами").assertExists()
+        rule.onNodeWithText("Флаг по IP выхода").assertExists()
+    }
+
+    @Test
+    fun connectionAndAboutScreensRenderExpectedControls() {
+        rule.mainClock.autoAdvance = false
+        rule.setContent {
+            ChumpyTheme(ChumpyUiSettings(themeMode = ThemeMode.Dark)) {
+                ChumpyConnectionScreen(
+                    settings = Settings(),
+                    chainEntryProfile = null,
+                    onChange = {},
+                    onOpenRules = {},
+                    onPickChainEntry = {},
+                    onOpenPage = {},
+                )
+            }
+        }
+        rule.mainClock.advanceTimeBy(500)
+        rule.onNodeWithText("Правила маршрутизации").assertIsDisplayed()
+        rule.onNodeWithText("Умный автовыбор").assertIsDisplayed()
+    }
+
+    @Test
+    fun aboutScreenRendersMetadata() {
+        rule.mainClock.autoAdvance = false
+        rule.setContent {
+            ChumpyTheme(ChumpyUiSettings(themeMode = ThemeMode.Dark)) {
+                ChumpyAboutScreen(
+                    vpnStatus = Status.Off,
+                    onOpenDiag = {},
+                    onOpenBackup = {},
+                )
+            }
+        }
+        rule.mainClock.advanceTimeBy(500)
+        rule.onAllNodesWithText("RyChump")[0].assertIsDisplayed()
+        rule.onNodeWithText("Версия").assertIsDisplayed()
+        rule.onNodeWithText("mikkikss & Google Antigravity (Gemini)").assertExists()
+        rule.onNodeWithText("Язык").assertIsDisplayed()
+    }
+
+    @Test
+    fun customLabelsAndGreetingRenderOnHomeScreen() {
+        val sampleProfile = Profile(
+            remarks = "fi-1",
+            name = "🇫🇮 Финляндия",
+            flag = "🇫🇮",
+            group = Group.Main,
+            kind = "VLESS",
+            supported = true,
+            hosts = listOf("fi.example.com"),
+            server = "fi.example.com",
+        )
+        val subInfo = SubInfo(
+            url = "https://example.com",
+            title = "MainSub",
+            download = 0L,
+            upload = 0L,
+            total = 0L,
+            expire = 0L,
+            updatedAt = 0L,
+            updateIntervalHours = 12,
+        )
+        rule.mainClock.autoAdvance = false
+        rule.setContent {
+            ChumpyTheme(
+                ChumpyUiSettings(
+                    themeMode = ThemeMode.Dark,
+                    appBrandTitle = "MyChampi",
+                    greetingMode = GreetingMode.CUSTOM,
+                    customGreeting = "Погнали",
+                    statusDisconnectedText = "Ждёт команды",
+                )
+            ) {
+                ChumpyHomeScreen(
+                    state = ChumpyHomeState(
+                        subscriptionName = "MainSub",
+                        sub = subInfo,
+                        vpn = VpnState(Status.Off),
+                        profile = sampleProfile,
+                        ping = 48,
+                    ),
+                    onToggle = {},
+                    onOpenServers = {},
+                    onPingCurrent = {},
+                    onOpenStats = {},
+                    onOpenAutoWhy = {},
+                    onOpenChain = {},
+                    onGeoDownload = {},
+                    onDismissAlert = {},
+                    onDismissUiError = {},
+                )
+            }
+        }
+        rule.mainClock.advanceTimeBy(500)
+        rule.onNodeWithText("MyChampi").assertIsDisplayed()
+        rule.onNodeWithText("Погнали").assertIsDisplayed()
+        rule.onNodeWithText("Ждёт команды").assertIsDisplayed()
+    }
+
+    @Test
+    fun appIconsUseChumpyTileDrawables() {
+        val ctx = ApplicationProvider.getApplicationContext<Context>()
+        assertEquals(dev.yzewe.rynet.R.mipmap.ic_launcher_chumpy, AppIcon.Classic.res)
+        assertEquals(dev.yzewe.rynet.R.drawable.chumpy_ic_tile_on, AppIcon.Classic.notif)
+        assertEquals(dev.yzewe.rynet.R.drawable.chumpy_ic_tile_inverted, AppIcon.ChumpyBlue.notif)
+        assertEquals(dev.yzewe.rynet.R.drawable.chumpy_ic_tile_inverted, AppIcon.ChumpyDark.notif)
+        assertEquals(dev.yzewe.rynet.R.drawable.chumpy_ic_tile_off, AppIcon.notifOff())
+        assertEquals(dev.yzewe.rynet.R.drawable.chumpy_ic_tile_on, AppIcon.notif(ctx))
+    }
+
+    @Test
+    fun customIconMaskAndModeToggleWorkCleanly() {
+        val ctx = ApplicationProvider.getApplicationContext<Context>()
+
+        // Transparent bitmap with white square in center
+        val trans = android.graphics.Bitmap.createBitmap(64, 64, android.graphics.Bitmap.Config.ARGB_8888)
+        for (y in 20 until 44) for (x in 20 until 44) trans.setPixel(x, y, android.graphics.Color.WHITE)
+        val mask1 = CustomIconStore.buildTrayMask(trans)
+        assertEquals(96, mask1.width)
+        assertEquals(96, mask1.height)
+        assertTrue((mask1.getPixel(48, 48) ushr 24) > 200)
+        assertEquals(0, mask1.getPixel(4, 4) ushr 24)
+        mask1.recycle()
+        trans.recycle()
+
+        // Opaque bitmap with solid black backdrop and blue circle foreground
+        val opaque = android.graphics.Bitmap.createBitmap(64, 64, android.graphics.Bitmap.Config.ARGB_8888)
+        opaque.eraseColor(android.graphics.Color.BLACK)
+        for (y in 20 until 44) for (x in 20 until 44) opaque.setPixel(x, y, android.graphics.Color.CYAN)
+        val mask2 = CustomIconStore.buildTrayMask(opaque)
+        assertEquals(96, mask2.width)
+        assertEquals(96, mask2.height)
+        assertTrue((mask2.getPixel(48, 48) ushr 24) > 200)
+        assertEquals(0, mask2.getPixel(4, 4) ushr 24)
+        mask2.recycle()
+        opaque.recycle()
+
+        // Create custom_icon.png and test toggling between built-in and custom modes
+        val sample = android.graphics.Bitmap.createBitmap(64, 64, android.graphics.Bitmap.Config.ARGB_8888)
+        sample.eraseColor(android.graphics.Color.MAGENTA)
+        CustomIconStore.file(ctx).outputStream().use { sample.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it) }
+        sample.recycle()
+
+        assertTrue(CustomIconStore.selectCustom(ctx))
+        assertTrue(CustomIconStore.isActive(ctx))
+        assertTrue(ChumpyUiStore.current(ctx).useCustomIcon)
+        assertTrue(CustomIconStore.isTrayIconActive(ctx))
+
+        CustomIconStore.selectBuiltIn(ctx)
+        assertFalse(CustomIconStore.isActive(ctx))
+        assertFalse(ChumpyUiStore.current(ctx).useCustomIcon)
+        assertFalse(CustomIconStore.isTrayIconActive(ctx))
+
+        CustomIconStore.clear(ctx)
+    }
+
+    @Test
+    fun profileCaptionFormatsAllVariantsWithoutHost() {
+        val profile = Profile(
+            remarks = "fi-1",
+            name = "Финляндия",
+            flag = "🇫🇮",
+            group = Group.Main,
+            kind = "VLESS",
+            supported = true,
+            hosts = listOf("cdn.example.com"),
+            description = "Suomi",
+            server = "cdn.example.com:443",
+        )
+        assertEquals("Suomi", profile.caption(ServerInfo.Description))
+        assertEquals("VLESS", profile.caption(ServerInfo.Protocol))
+        assertEquals("VLESS · 443", profile.caption(ServerInfo.ProtocolPort))
+        assertEquals("Порт 443", profile.caption(ServerInfo.Port))
+        assertEquals(null, profile.caption(ServerInfo.None))
+        for (info in ServerInfo.entries) {
+            val cap = profile.caption(info)
+            if (cap != null) {
+                assertFalse("Host leaked in caption for $info: $cap", cap.contains("cdn.example.com"))
+            }
+        }
+    }
+}

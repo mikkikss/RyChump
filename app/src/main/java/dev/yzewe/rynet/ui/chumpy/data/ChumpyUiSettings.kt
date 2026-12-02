@@ -1,0 +1,346 @@
+package dev.yzewe.rynet.ui.chumpy.data
+
+import android.app.ActivityManager
+import android.content.Context
+import dev.yzewe.rynet.data.Settings
+import dev.yzewe.rynet.data.ThemeMode
+import dev.yzewe.rynet.tr
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+
+enum class FlagStyle { TWEMOJI, SYSTEM, GLOBE }
+
+enum class HomeStyle { CHUMPY, RYNET }
+
+enum class GreetingMode { TIME_OF_DAY, CUSTOM, HIDDEN }
+
+enum class Accent(val hue: Float) {
+    ADAPTIVE(0f),
+    WALLPAPER_1(0f),
+    WALLPAPER_2(0f),
+    WALLPAPER_3(0f),
+    RED(4f),
+    ORANGE(30f),
+    YELLOW(52f),
+    GREEN(145f),
+    SKY(211f),
+    BLUE(217f),
+    INDIGO(248f),
+    VIOLET(285f),
+    MONO(0f),
+    RAINBOW(0f),
+    CUSTOM(0f);
+
+    val fromWallpaper: Boolean
+        get() = this == WALLPAPER_1 || this == WALLPAPER_2 || this == WALLPAPER_3
+
+    val seedIndex: Int
+        get() = ordinal - WALLPAPER_1.ordinal
+
+    fun title(): String = when (this) {
+        ADAPTIVE -> tr("Адаптивный", "Adaptive")
+        WALLPAPER_1 -> tr("Цвет обоев 1", "Wallpaper 1")
+        WALLPAPER_2 -> tr("Цвет обоев 2", "Wallpaper 2")
+        WALLPAPER_3 -> tr("Цвет обоев 3", "Wallpaper 3")
+        RED -> tr("Красный", "Red")
+        ORANGE -> tr("Оранжевый", "Orange")
+        YELLOW -> tr("Жёлтый", "Yellow")
+        GREEN -> tr("Зелёный", "Green")
+        SKY -> tr("Голубой", "Sky")
+        BLUE -> tr("Синий", "Blue")
+        INDIGO -> tr("Индиго", "Indigo")
+        VIOLET -> tr("Фиолетовый", "Violet")
+        MONO -> tr("Монохром", "Monochrome")
+        RAINBOW -> tr("Радуга", "Rainbow")
+        CUSTOM -> tr("Свой цвет", "Custom")
+    }
+}
+
+data class ChumpyUiSettings(
+    val themeMode: ThemeMode = ThemeMode.System,
+    val accent: Accent = Accent.MONO,
+    val slowAnimations: Boolean = false,
+    val simpleTransitions: Boolean = false,
+    val grayscaleOffline: Boolean = false,
+    val hapticFeedback: Boolean = true,
+    val hideIp: Boolean = false,
+    val maskAddresses: Boolean = false,
+    val fontId: String = FontRegistry.SYSTEM_ID,
+    val flagStyle: FlagStyle = FlagStyle.TWEMOJI,
+    val emojiStickers: Boolean = true,
+    val customAccent: Int = 0xFF6FACED.toInt(),
+    val wallpaperDim: Float = 0.45f,
+    val wallpaperDimScreens: Float = 0.55f,
+    val wallpaperBlur: Float = 0.25f,
+    val wallpaperDimTone: DimTone = DimTone.AUTO,
+    val wallpaperTextDark: Boolean = false,
+    val wallpaperPageZoom: Boolean = true,
+    val surfaceOpacity: Float = 1f,
+    val navigationBarBlur: Boolean = false,
+    val navigationBarBlurIntensity: Float = 0.60f,
+    val classicNavigationBar: Boolean? = null,
+    val smallScreen: Boolean? = null,
+    val wallpaperOffsetX: Float = 0f,
+    val wallpaperOffsetY: Float = 0f,
+    val wallpaperUserScale: Float = 1f,
+    val statsIntervalSec: Int = 1,
+    val appBrandTitle: String = "RyChump",
+    val appSubtitle: String = "",
+    val greetingMode: GreetingMode = GreetingMode.TIME_OF_DAY,
+    val customGreeting: String = "",
+    val greetingMorning: String = "",
+    val greetingAfternoon: String = "",
+    val greetingEvening: String = "",
+    val greetingNight: String = "",
+    val statusConnectedText: String = "",
+    val statusDisconnectedText: String = "",
+    val statusConnectingText: String = "",
+    val homeStyle: HomeStyle = HomeStyle.CHUMPY,
+    val showHomeBrand: Boolean = true,
+    val showHomeUptime: Boolean = true,
+    val showHomePing: Boolean = true,
+    val showHomeSpeed: Boolean = false,
+    val showHomeLoss: Boolean = true,
+    val useCustomIcon: Boolean = false,
+    val showHomeCustomIcon: Boolean = false,
+    val customIconInNotification: Boolean = true,
+    val customIconEpoch: Int = 0,
+)
+
+object ChumpyUiStore {
+    private const val PREFS = "chumpy_ui"
+    private val state = MutableStateFlow(ChumpyUiSettings())
+    private var seeded = false
+
+    @Synchronized
+    fun settings(context: Context): StateFlow<ChumpyUiSettings> {
+        if (!seeded) {
+            state.value = read(context)
+            seeded = true
+            CustomIconStore.syncFlags(context, state.value.useCustomIcon, state.value.customIconInNotification)
+        }
+        return state.asStateFlow()
+    }
+
+    @Synchronized
+    fun current(context: Context): ChumpyUiSettings = settings(context).value
+
+    @Synchronized
+    fun update(context: Context, transform: (ChumpyUiSettings) -> ChumpyUiSettings) {
+        val old = settings(context).value
+        val updated = transform(old)
+        if (old == updated) return
+        write(context, updated)
+        state.value = updated
+        if (old.useCustomIcon != updated.useCustomIcon) {
+            CustomIconStore.setActive(context, updated.useCustomIcon)
+        }
+        if (old.customIconInNotification != updated.customIconInNotification) {
+            CustomIconStore.setNotificationEnabled(context, updated.customIconInNotification)
+        }
+        if (old.themeMode != updated.themeMode) {
+            val ry = Settings.load(context)
+            if (ry.theme != updated.themeMode) {
+                Settings.save(context, ry.copy(theme = updated.themeMode))
+            }
+        }
+    }
+
+    @Synchronized
+    fun syncThemeFromRynet(context: Context, themeMode: ThemeMode) {
+        val cur = settings(context).value
+        if (cur.themeMode != themeMode) {
+            val updated = cur.copy(themeMode = themeMode)
+            write(context, updated)
+            state.value = updated
+        }
+    }
+
+    private fun read(context: Context): ChumpyUiSettings {
+        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val ryTheme = Settings.load(context).theme
+        val storedTheme = ThemeMode.of(prefs.getString(KEY_THEME, null)) ?: ryTheme
+        return ChumpyUiSettings(
+            themeMode = storedTheme,
+            accent = enumEntry(prefs.getString(KEY_ACCENT, null), Accent.MONO),
+            slowAnimations = prefs.getBoolean(KEY_SLOW, false),
+            simpleTransitions = prefs.getBoolean(KEY_SIMPLE_TRANSITIONS, isWeakDevice(context)),
+            grayscaleOffline = prefs.getBoolean(KEY_GRAYSCALE_OFFLINE, false),
+            hapticFeedback = prefs.getBoolean(KEY_HAPTIC, true),
+            hideIp = prefs.getBoolean(KEY_HIDE_IP, false),
+            maskAddresses = prefs.getBoolean(KEY_MASK_ADDRESSES, false),
+            fontId = prefs.getString(KEY_FONT, null) ?: FontRegistry.SYSTEM_ID,
+            flagStyle = enumEntry(prefs.getString(KEY_FLAG_STYLE, null), FlagStyle.TWEMOJI),
+            emojiStickers = prefs.getBoolean(KEY_EMOJI_STICKERS, true),
+            customAccent = prefs.getInt(KEY_CUSTOM_ACCENT, 0xFF6FACED.toInt()),
+            wallpaperDim = prefs.getFloat(KEY_WALLPAPER_DIM, 0.45f),
+            wallpaperDimScreens = prefs.getFloat(KEY_WALLPAPER_DIM_SCREENS, 0.55f),
+            wallpaperBlur = prefs.getFloat(KEY_WALLPAPER_BLUR, 0.25f),
+            wallpaperDimTone = enumEntry(prefs.getString(KEY_WALLPAPER_DIM_TONE, null), DimTone.AUTO),
+            wallpaperTextDark = prefs.getBoolean(KEY_WALLPAPER_TEXT_DARK, false),
+            wallpaperPageZoom = prefs.getBoolean(KEY_WALLPAPER_PAGE_ZOOM, true),
+            surfaceOpacity = prefs.getFloat(KEY_SURFACE_OPACITY, 1f),
+            navigationBarBlur = prefs.getBoolean(KEY_NAVIGATION_BAR_BLUR, false),
+            navigationBarBlurIntensity = prefs.getFloat(KEY_NAVIGATION_BAR_BLUR_INTENSITY, 0.60f),
+            classicNavigationBar = if (prefs.contains(KEY_CLASSIC_NAVIGATION_BAR)) {
+                prefs.getBoolean(KEY_CLASSIC_NAVIGATION_BAR, false)
+            } else {
+                null
+            },
+            smallScreen = if (prefs.contains(KEY_SMALL_SCREEN)) {
+                prefs.getBoolean(KEY_SMALL_SCREEN, false)
+            } else {
+                null
+            },
+            wallpaperOffsetX = prefs.getFloat(KEY_WALLPAPER_OFFSET_X, 0f),
+            wallpaperOffsetY = prefs.getFloat(KEY_WALLPAPER_OFFSET_Y, 0f),
+            wallpaperUserScale = prefs.getFloat(KEY_WALLPAPER_USER_SCALE, 1f),
+            statsIntervalSec = prefs.getInt(KEY_STATS_INTERVAL, 1).coerceIn(1, 5),
+            appBrandTitle = prefs.getString(KEY_BRAND_TITLE, null) ?: "RyChump",
+            appSubtitle = prefs.getString(KEY_APP_SUBTITLE, null) ?: "",
+            greetingMode = enumEntry(prefs.getString(KEY_GREETING_MODE, null), GreetingMode.TIME_OF_DAY),
+            customGreeting = prefs.getString(KEY_CUSTOM_GREETING, null) ?: "",
+            greetingMorning = prefs.getString(KEY_GREETING_MORNING, null) ?: "",
+            greetingAfternoon = prefs.getString(KEY_GREETING_AFTERNOON, null) ?: "",
+            greetingEvening = prefs.getString(KEY_GREETING_EVENING, null) ?: "",
+            greetingNight = prefs.getString(KEY_GREETING_NIGHT, null) ?: "",
+            statusConnectedText = prefs.getString(KEY_STATUS_CONNECTED, null) ?: "",
+            statusDisconnectedText = prefs.getString(KEY_STATUS_DISCONNECTED, null) ?: "",
+            statusConnectingText = prefs.getString(KEY_STATUS_CONNECTING, null) ?: "",
+            homeStyle = enumEntry(prefs.getString(KEY_HOME_STYLE, null), HomeStyle.CHUMPY),
+            showHomeBrand = prefs.getBoolean(KEY_SHOW_HOME_BRAND, true),
+            showHomeUptime = prefs.getBoolean(KEY_SHOW_HOME_UPTIME, true),
+            showHomePing = prefs.getBoolean(KEY_SHOW_HOME_PING, true),
+            showHomeSpeed = prefs.getBoolean(KEY_SHOW_HOME_SPEED, false),
+            showHomeLoss = prefs.getBoolean(KEY_SHOW_HOME_LOSS, true),
+            useCustomIcon = if (prefs.contains(KEY_USE_CUSTOM_ICON)) {
+                prefs.getBoolean(KEY_USE_CUSTOM_ICON, false)
+            } else {
+                prefs.getBoolean(KEY_SHOW_HOME_CUSTOM_ICON, false) && CustomIconStore.exists(context)
+            },
+            showHomeCustomIcon = prefs.getBoolean(KEY_SHOW_HOME_CUSTOM_ICON, false),
+            customIconInNotification = prefs.getBoolean(KEY_CUSTOM_ICON_NOTIF, true),
+            customIconEpoch = prefs.getInt(KEY_CUSTOM_ICON_EPOCH, 0),
+        )
+    }
+
+    private fun write(context: Context, settings: ChumpyUiSettings) {
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().apply {
+            putString(KEY_THEME, settings.themeMode.key)
+            putString(KEY_ACCENT, settings.accent.name)
+            putBoolean(KEY_SLOW, settings.slowAnimations)
+            putBoolean(KEY_SIMPLE_TRANSITIONS, settings.simpleTransitions)
+            putBoolean(KEY_GRAYSCALE_OFFLINE, settings.grayscaleOffline)
+            putBoolean(KEY_HAPTIC, settings.hapticFeedback)
+            putBoolean(KEY_HIDE_IP, settings.hideIp)
+            putBoolean(KEY_MASK_ADDRESSES, settings.maskAddresses)
+            putString(KEY_FONT, settings.fontId)
+            putString(KEY_FLAG_STYLE, settings.flagStyle.name)
+            putBoolean(KEY_EMOJI_STICKERS, settings.emojiStickers)
+            putInt(KEY_CUSTOM_ACCENT, settings.customAccent)
+            putFloat(KEY_WALLPAPER_DIM, settings.wallpaperDim)
+            putFloat(KEY_WALLPAPER_DIM_SCREENS, settings.wallpaperDimScreens)
+            putFloat(KEY_WALLPAPER_BLUR, settings.wallpaperBlur)
+            putString(KEY_WALLPAPER_DIM_TONE, settings.wallpaperDimTone.name)
+            putBoolean(KEY_WALLPAPER_TEXT_DARK, settings.wallpaperTextDark)
+            putBoolean(KEY_WALLPAPER_PAGE_ZOOM, settings.wallpaperPageZoom)
+            putFloat(KEY_SURFACE_OPACITY, settings.surfaceOpacity)
+            putBoolean(KEY_NAVIGATION_BAR_BLUR, settings.navigationBarBlur)
+            putFloat(KEY_NAVIGATION_BAR_BLUR_INTENSITY, settings.navigationBarBlurIntensity)
+            if (settings.classicNavigationBar != null) {
+                putBoolean(KEY_CLASSIC_NAVIGATION_BAR, settings.classicNavigationBar)
+            } else {
+                remove(KEY_CLASSIC_NAVIGATION_BAR)
+            }
+            if (settings.smallScreen != null) {
+                putBoolean(KEY_SMALL_SCREEN, settings.smallScreen)
+            } else {
+                remove(KEY_SMALL_SCREEN)
+            }
+            putFloat(KEY_WALLPAPER_OFFSET_X, settings.wallpaperOffsetX)
+            putFloat(KEY_WALLPAPER_OFFSET_Y, settings.wallpaperOffsetY)
+            putFloat(KEY_WALLPAPER_USER_SCALE, settings.wallpaperUserScale)
+            putInt(KEY_STATS_INTERVAL, settings.statsIntervalSec)
+            putString(KEY_BRAND_TITLE, settings.appBrandTitle)
+            putString(KEY_APP_SUBTITLE, settings.appSubtitle)
+            putString(KEY_GREETING_MODE, settings.greetingMode.name)
+            putString(KEY_CUSTOM_GREETING, settings.customGreeting)
+            putString(KEY_GREETING_MORNING, settings.greetingMorning)
+            putString(KEY_GREETING_AFTERNOON, settings.greetingAfternoon)
+            putString(KEY_GREETING_EVENING, settings.greetingEvening)
+            putString(KEY_GREETING_NIGHT, settings.greetingNight)
+            putString(KEY_STATUS_CONNECTED, settings.statusConnectedText)
+            putString(KEY_STATUS_DISCONNECTED, settings.statusDisconnectedText)
+            putString(KEY_STATUS_CONNECTING, settings.statusConnectingText)
+            putString(KEY_HOME_STYLE, settings.homeStyle.name)
+            putBoolean(KEY_SHOW_HOME_BRAND, settings.showHomeBrand)
+            putBoolean(KEY_SHOW_HOME_UPTIME, settings.showHomeUptime)
+            putBoolean(KEY_SHOW_HOME_PING, settings.showHomePing)
+            putBoolean(KEY_SHOW_HOME_SPEED, settings.showHomeSpeed)
+            putBoolean(KEY_SHOW_HOME_LOSS, settings.showHomeLoss)
+            putBoolean(KEY_USE_CUSTOM_ICON, settings.useCustomIcon)
+            putBoolean(KEY_SHOW_HOME_CUSTOM_ICON, settings.showHomeCustomIcon)
+            putBoolean(KEY_CUSTOM_ICON_NOTIF, settings.customIconInNotification)
+            putInt(KEY_CUSTOM_ICON_EPOCH, settings.customIconEpoch)
+        }.apply()
+    }
+
+    private inline fun <reified T : Enum<T>> enumEntry(name: String?, default: T): T =
+        name?.let { stored -> enumValues<T>().firstOrNull { it.name == stored } } ?: default
+
+    private fun isWeakDevice(context: Context): Boolean {
+        val info = ActivityManager.MemoryInfo()
+        context.getSystemService(ActivityManager::class.java)?.getMemoryInfo(info) ?: return false
+        return info.totalMem < 6L * 1024 * 1024 * 1024
+    }
+
+    private const val KEY_THEME = "theme_mode"
+    private const val KEY_ACCENT = "accent"
+    private const val KEY_SLOW = "slow_animations"
+    private const val KEY_SIMPLE_TRANSITIONS = "simple_transitions"
+    private const val KEY_GRAYSCALE_OFFLINE = "grayscale_offline"
+    private const val KEY_HAPTIC = "haptic_feedback"
+    private const val KEY_HIDE_IP = "hide_ip"
+    private const val KEY_MASK_ADDRESSES = "mask_addresses"
+    private const val KEY_FONT = "font"
+    private const val KEY_FLAG_STYLE = "flag_style"
+    private const val KEY_EMOJI_STICKERS = "emoji_stickers"
+    private const val KEY_CUSTOM_ACCENT = "custom_accent"
+    private const val KEY_WALLPAPER_DIM = "wallpaper_dim"
+    private const val KEY_WALLPAPER_DIM_SCREENS = "wallpaper_dim_screens"
+    private const val KEY_WALLPAPER_BLUR = "wallpaper_blur"
+    private const val KEY_WALLPAPER_DIM_TONE = "wallpaper_dim_tone"
+    private const val KEY_WALLPAPER_TEXT_DARK = "wallpaper_text_dark"
+    private const val KEY_WALLPAPER_PAGE_ZOOM = "wallpaper_page_zoom"
+    private const val KEY_SURFACE_OPACITY = "surface_opacity"
+    private const val KEY_NAVIGATION_BAR_BLUR = "navigation_bar_blur"
+    private const val KEY_NAVIGATION_BAR_BLUR_INTENSITY = "navigation_bar_blur_intensity"
+    private const val KEY_CLASSIC_NAVIGATION_BAR = "classic_navigation_bar"
+    private const val KEY_SMALL_SCREEN = "small_screen"
+    private const val KEY_WALLPAPER_OFFSET_X = "wallpaper_offset_x"
+    private const val KEY_WALLPAPER_OFFSET_Y = "wallpaper_offset_y"
+    private const val KEY_WALLPAPER_USER_SCALE = "wallpaper_user_scale"
+    private const val KEY_STATS_INTERVAL = "stats_interval_sec"
+    private const val KEY_BRAND_TITLE = "app_brand_title"
+    private const val KEY_APP_SUBTITLE = "app_subtitle"
+    private const val KEY_GREETING_MODE = "greeting_mode"
+    private const val KEY_CUSTOM_GREETING = "custom_greeting"
+    private const val KEY_GREETING_MORNING = "greeting_morning"
+    private const val KEY_GREETING_AFTERNOON = "greeting_afternoon"
+    private const val KEY_GREETING_EVENING = "greeting_evening"
+    private const val KEY_GREETING_NIGHT = "greeting_night"
+    private const val KEY_STATUS_CONNECTED = "status_connected_text"
+    private const val KEY_STATUS_DISCONNECTED = "status_disconnected_text"
+    private const val KEY_STATUS_CONNECTING = "status_connecting_text"
+    private const val KEY_HOME_STYLE = "home_style"
+    private const val KEY_SHOW_HOME_BRAND = "show_home_brand"
+    private const val KEY_SHOW_HOME_UPTIME = "show_home_uptime"
+    private const val KEY_SHOW_HOME_PING = "show_home_ping"
+    private const val KEY_SHOW_HOME_SPEED = "show_home_speed"
+    private const val KEY_SHOW_HOME_LOSS = "show_home_loss"
+    private const val KEY_USE_CUSTOM_ICON = "use_custom_icon"
+    private const val KEY_SHOW_HOME_CUSTOM_ICON = "show_home_custom_icon"
+    private const val KEY_CUSTOM_ICON_NOTIF = "custom_icon_in_notification"
+    private const val KEY_CUSTOM_ICON_EPOCH = "custom_icon_epoch"
+}
