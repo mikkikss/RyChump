@@ -75,6 +75,7 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import dev.yzewe.rynet.R
+import dev.yzewe.rynet.data.AppIcon
 import dev.yzewe.rynet.data.ExitIp
 import dev.yzewe.rynet.data.ExpiryAlert
 import dev.yzewe.rynet.data.Profile
@@ -183,8 +184,11 @@ fun ChumpyHomeScreen(
                 val customIcon = remember(ui.useCustomIcon, ui.customIconEpoch) {
                     if (ui.useCustomIcon) CustomIconStore.loadBitmap(context)?.asImageBitmap() else null
                 }
+                val currentIcon = remember(ui.useCustomIcon, ui.customIconEpoch) {
+                    AppIcon.current(context)
+                }
                 val brand = ui.appBrandTitle.trim()
-                val showBrandRow = (ui.showHomeBrand && brand.isNotEmpty()) || customIcon != null
+                val showBrandRow = ui.showHomeBrand && brand.isNotEmpty()
                 if (showBrandRow) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
@@ -199,14 +203,19 @@ fun ChumpyHomeScreen(
                                     .size(24.dp)
                                     .clip(RoundedCornerShape(7.dp)),
                             )
-                        }
-                        if (ui.showHomeBrand && brand.isNotEmpty()) {
-                            Text(
-                                text = brand,
-                                style = MaterialTheme.typography.titleMedium,
-                                color = titleColor,
+                        } else {
+                            BuiltInAppIconBadge(
+                                variant = currentIcon,
+                                modifier = Modifier.size(24.dp),
+                                shape = RoundedCornerShape(7.dp),
+                                borderWidth = 0.dp,
                             )
                         }
+                        Text(
+                            text = brand,
+                            style = MaterialTheme.typography.titleMedium,
+                            color = titleColor,
+                        )
                     }
                 }
                 val greeting = rememberGreetingText(ui)

@@ -16,7 +16,7 @@
 
 <p align="center">
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-GPL--3.0-blue.svg" alt="License: GPL-3.0"></a>
-  <img src="https://img.shields.io/badge/Version-1.0.2-brightgreen" alt="Version: 1.0.2">
+  <img src="https://img.shields.io/badge/Version-1.0.3-brightgreen" alt="Version: 1.0.3">
   <img src="https://img.shields.io/badge/Android-8.0%2B-3DDC84?logo=android&logoColor=white" alt="Android 8.0+">
   <img src="https://img.shields.io/badge/Core-ryNet%20v1.21.1%20(Rust)-6FACED" alt="Core: ryNet v1.21.1">
   <img src="https://img.shields.io/badge/UI-Material%203%20Expressive-9C27B0" alt="UI: Material 3 Expressive">

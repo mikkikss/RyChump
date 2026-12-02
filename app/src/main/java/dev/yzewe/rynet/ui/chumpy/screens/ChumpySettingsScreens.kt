@@ -295,8 +295,9 @@ fun ChumpyInterfaceScreen(
                     customBitmap = customIconBitmap,
                     onSelect = { chosen ->
                         currentIcon = chosen
-                        CustomIconStore.selectBuiltIn(context)
+                        CustomIconStore.setActive(context, false)
                         AppIcon.apply(context, chosen)
+                        CustomIconStore.selectBuiltIn(context)
                     },
                     onSelectCustom = {
                         CustomIconStore.selectCustom(context)
@@ -1660,27 +1661,21 @@ private fun HomeElementsDialog(
     )
 }
 
-@OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun IconVariantPreviewButton(
+internal fun BuiltInAppIconBadge(
     variant: AppIcon,
-    selected: Boolean,
-    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    shape: androidx.compose.ui.graphics.Shape = CircleShape,
+    borderWidth: androidx.compose.ui.unit.Dp = 1.dp,
 ) {
     val colors = MaterialTheme.colorScheme
-    val motion = MaterialTheme.motionScheme
-    val sky = Color(0xFF6FACED)
-    val night = Color(0xFF191919)
-    val ryChumpBg = Color(0xFF0E1520)
-    val ryNetBg = Color(0xFFF6D8CD)
-    val surfaceHigh = colors.surfaceContainerHigh
     val background = when (variant) {
-        AppIcon.RyChump -> ryChumpBg
+        AppIcon.RyChump -> Color(0xFF0E1520)
         AppIcon.Classic -> Color.White
-        AppIcon.ChumpyBlue -> sky
-        AppIcon.ChumpyThemed -> surfaceHigh
-        AppIcon.Rynet -> ryNetBg
-        else -> night
+        AppIcon.ChumpyBlue -> Color(0xFF6FACED)
+        AppIcon.ChumpyThemed -> colors.surfaceContainerHigh
+        AppIcon.Rynet -> Color(0xFFF6D8CD)
+        else -> Color(0xFF191919)
     }
     val fgRes = when (variant) {
         AppIcon.RyChump -> R.drawable.rychump_ic_launcher_foreground
@@ -1690,6 +1685,38 @@ private fun IconVariantPreviewButton(
         AppIcon.Rynet -> R.drawable.ic_launcher_fg
         else -> R.drawable.chumpy_ic_launcher_fg_dark
     }
+    val borderModifier = if (borderWidth > 0.dp) {
+        Modifier.border(borderWidth, colors.outlineVariant, shape)
+    } else {
+        Modifier
+    }
+    Box(
+        modifier = modifier
+            .clip(shape)
+            .background(background)
+            .then(borderModifier),
+        contentAlignment = Alignment.Center,
+    ) {
+        Image(
+            painter = painterResource(fgRes),
+            contentDescription = null,
+            contentScale = ContentScale.Fit,
+            modifier = Modifier
+                .fillMaxSize()
+                .scale(1.4f),
+        )
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun IconVariantPreviewButton(
+    variant: AppIcon,
+    selected: Boolean,
+    onClick: () -> Unit,
+) {
+    val colors = MaterialTheme.colorScheme
+    val motion = MaterialTheme.motionScheme
     val interactionSource = remember { MutableInteractionSource() }
     val pressed by interactionSource.collectIsPressedAsState()
     val poke = rememberHapticPoke()
@@ -1733,25 +1760,14 @@ private fun IconVariantPreviewButton(
             .semantics { contentDescription = desc },
         contentAlignment = Alignment.Center,
     ) {
-        Box(
+        BuiltInAppIconBadge(
+            variant = variant,
             modifier = Modifier
                 .size(44.dp)
                 .graphicsLayer {
                     scaleX = mark
                     scaleY = mark
-                }
-                .clip(CircleShape)
-                .background(background)
-                .border(1.dp, colors.outlineVariant, CircleShape),
-        ) {
-            Image(
-                painter = painterResource(fgRes),
-                contentDescription = null,
-                contentScale = ContentScale.Fit,
-                modifier = Modifier
-                    .fillMaxSize()
-                    .scale(1.4f),
-            )
-        }
+                },
+        )
     }
 }
