@@ -4,6 +4,7 @@
 #include "store.h"
 
 #include <QAbstractItemModelTester>
+#include <QDir>
 #include <QPersistentModelIndex>
 #include <QSignalSpy>
 #include <QTest>
@@ -85,12 +86,16 @@ void GridModelTests::pingSomeAndRefreshPreserveSelectionAndOtherRuns()
     QTemporaryDir dir;
     QVERIFY(dir.isValid());
     const QByteArray oldConfig = qgetenv("XDG_CONFIG_HOME");
+    const QByteArray oldAppData = qgetenv("APPDATA");
+    const QByteArray oldHome = qgetenv("RYNET_HOME");
     const QByteArray oldCore = qgetenv("RYNET_CORE");
     const QByteArray oldLog = qgetenv("RYNET_TEST_COMMANDS");
     App *app = nullptr;
     const auto cleanup = qScopeGuard([&] {
         if (app) app->shutdown();
         for (const auto &value : {qMakePair(QByteArray("XDG_CONFIG_HOME"), oldConfig),
+                 qMakePair(QByteArray("APPDATA"), oldAppData),
+                 qMakePair(QByteArray("RYNET_HOME"), oldHome),
                  qMakePair(QByteArray("RYNET_CORE"), oldCore), qMakePair(QByteArray("RYNET_TEST_COMMANDS"), oldLog)}) {
             if (value.second.isNull()) qunsetenv(value.first.constData());
             else qputenv(value.first.constData(), value.second);
@@ -134,7 +139,18 @@ for line in sys.stdin:
     script.close();
     QVERIFY(script.setPermissions(QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner));
     qputenv("XDG_CONFIG_HOME", dir.path().toUtf8());
+    qputenv("APPDATA", dir.path().toUtf8());
+    qputenv("RYNET_HOME", dir.path().toUtf8());
+#ifdef Q_OS_WIN
+    const QString launcher = dir.filePath(QStringLiteral("fake-core.cmd"));
+    QFile bat(launcher);
+    QVERIFY(bat.open(QIODevice::WriteOnly));
+    bat.write("@echo off\r\npython \"" + QDir::toNativeSeparators(executable).toUtf8() + "\" %*\r\n");
+    bat.close();
+    qputenv("RYNET_CORE", launcher.toUtf8());
+#else
     qputenv("RYNET_CORE", executable.toUtf8());
+#endif
     qputenv("RYNET_TEST_COMMANDS", log.toUtf8());
     Sub a; a.id = QStringLiteral("A"); a.url = QStringLiteral("https://sub.example/a"); a.title = QStringLiteral("A");
     Sub b; b.id = QStringLiteral("B"); b.url = QStringLiteral("https://sub.example/b"); b.title = QStringLiteral("B");

@@ -127,13 +127,15 @@ jobs:
           cmake --build $buildDir --parallel
 
           $env:QT_QPA_PLATFORM = "offscreen"
+          $env:QT_PLUGIN_PATH = "$env:QT_ROOT_DIR\plugins"
           $env:PATH = "$env:QT_ROOT_DIR\bin;$env:PATH"
-          ctest --test-dir $buildDir --output-on-failure
+          ctest --test-dir $buildDir --output-on-failure -V
 
       - name: Stage portable build & installers
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
           $ver = (Get-Content "$env:GITHUB_WORKSPACE\desktop-qt\version.txt" -Raw).Trim()
           $buildDir = "$env:RUNNER_TEMP\build-ci"
           $stage = "$env:RUNNER_TEMP\stage\RyChump"
