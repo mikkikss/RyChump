@@ -77,6 +77,7 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
           $depsSrc = "$env:RUNNER_TEMP\deps-src"
           $depsOut = "$env:RUNNER_TEMP\deps"
           New-Item -ItemType Directory -Force -Path $depsSrc, $depsOut | Out-Null
@@ -88,33 +89,40 @@ jobs:
           $env:CXX = "g++"
 
           cmake -S "$depsSrc\zlib" -B "$depsSrc\zlib\b" -G Ninja `
-            -DCMAKE_BUILD_TYPE=Release "-DCMAKE_INSTALL_PREFIX=$depsOut" `
-            -DZLIB_BUILD_SHARED=OFF -DZLIB_BUILD_STATIC=ON -DZLIB_BUILD_TESTING=OFF
+            "-DCMAKE_BUILD_TYPE=Release" "-DCMAKE_INSTALL_PREFIX=$depsOut" `
+            "-DZLIB_BUILD_SHARED=OFF" "-DZLIB_BUILD_STATIC=ON" "-DZLIB_BUILD_TESTING=OFF"
           cmake --build "$depsSrc\zlib\b"
           cmake --install "$depsSrc\zlib\b"
-
-          cmake -S "$depsSrc\qrencode" -B "$depsSrc\qrencode\b" -G Ninja `
-            -DCMAKE_BUILD_TYPE=Release "-DCMAKE_INSTALL_PREFIX=$depsOut" `
-            -DCMAKE_POLICY_VERSION_MINIMUM=3.5 -DBUILD_SHARED_LIBS=OFF -DWITH_TOOLS=NO -DWITH_TESTS=NO
-          cmake --build "$depsSrc\qrencode\b"
-          cmake --install "$depsSrc\qrencode\b"
 
           Remove-Item -Recurse -Force "$depsOut\bin" -ErrorAction SilentlyContinue
           Remove-Item -Force "$depsOut\lib\*.dll.a" -ErrorAction SilentlyContinue
           if (Test-Path "$depsOut\lib\libzs.a") {
             Move-Item -Force "$depsOut\lib\libzs.a" "$depsOut\lib\libz.a"
+          } elseif (Test-Path "$depsOut\lib\libzlibstatic.a") {
+            Move-Item -Force "$depsOut\lib\libzlibstatic.a" "$depsOut\lib\libz.a"
           }
+
+          cmake -S "$depsSrc\qrencode" -B "$depsSrc\qrencode\b" -G Ninja `
+            "-DCMAKE_BUILD_TYPE=Release" "-DCMAKE_INSTALL_PREFIX=$depsOut" `
+            "-DCMAKE_POLICY_VERSION_MINIMUM=3.5" "-DBUILD_SHARED_LIBS=OFF" `
+            "-DWITH_TOOLS=NO" "-DWITH_TESTS=NO" "-DWITHOUT_PNG=ON"
+          cmake --build "$depsSrc\qrencode\b"
+          cmake --install "$depsSrc\qrencode\b"
+
+          Remove-Item -Recurse -Force "$depsOut\bin" -ErrorAction SilentlyContinue
+          Remove-Item -Force "$depsOut\lib\*.dll.a" -ErrorAction SilentlyContinue
           Get-ChildItem "$depsOut\lib"
 
       - name: Configure, build & test RyChump Desktop
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
           $depsOut = "$env:RUNNER_TEMP\deps"
           $buildDir = "$env:RUNNER_TEMP\build-ci"
           cmake -S "$env:GITHUB_WORKSPACE\desktop-qt" -B $buildDir -G Ninja `
-            -DCMAKE_BUILD_TYPE=Release `
-            -DRYNET_TESTS=ON `
+            "-DCMAKE_BUILD_TYPE=Release" `
+            "-DRYNET_TESTS=ON" `
             "-DCMAKE_PREFIX_PATH=$env:QT_ROOT_DIR;$depsOut"
           cmake --build $buildDir --parallel
 
