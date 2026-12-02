@@ -6,16 +6,31 @@ import android.content.Context
 object RyChumpMigrations {
     private const val PREFS = "rychump_migrations"
     private const val KEY_DEFAULTS_V1 = "defaults_v1"
+    private const val KEY_VIEW_DEFAULT_V2 = "view_default_v2"
 
     fun run(ctx: Context) {
         val p = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-        if (p.getBoolean(KEY_DEFAULTS_V1, false)) return
-        val s = Settings.load(ctx)
-        val next = s.copy(
-            pingMode = if (s.pingMode == PingMode.Proxy) PingMode.ProxyWarm else s.pingMode,
-            view = ServerView.Single,
-        )
-        if (next != s) Settings.save(ctx, next)
-        p.edit().putBoolean(KEY_DEFAULTS_V1, true).apply()
+        val editor = p.edit()
+        var s = Settings.load(ctx)
+        var changed = false
+
+        if (!p.getBoolean(KEY_DEFAULTS_V1, false)) {
+            if (s.pingMode == PingMode.Proxy) {
+                s = s.copy(pingMode = PingMode.ProxyWarm)
+                changed = true
+            }
+            editor.putBoolean(KEY_DEFAULTS_V1, true)
+        } else if (!p.getBoolean(KEY_VIEW_DEFAULT_V2, false)) {
+            if (s.view != ServerView.Groups) {
+                s = s.copy(view = ServerView.Groups)
+                changed = true
+            }
+        }
+        if (!p.getBoolean(KEY_VIEW_DEFAULT_V2, false)) {
+            editor.putBoolean(KEY_VIEW_DEFAULT_V2, true)
+        }
+
+        if (changed) Settings.save(ctx, s)
+        editor.apply()
     }
 }

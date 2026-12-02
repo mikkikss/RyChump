@@ -93,6 +93,7 @@ import dev.yzewe.rynet.data.HomeBg
 import dev.yzewe.rynet.data.Profile
 import dev.yzewe.rynet.data.RoutingMode
 import dev.yzewe.rynet.data.ServerInfo
+import dev.yzewe.rynet.data.ServerSort
 import dev.yzewe.rynet.data.ServerView
 import dev.yzewe.rynet.data.Settings
 import dev.yzewe.rynet.data.Status
@@ -181,6 +182,7 @@ fun ChumpyInterfaceScreen(
     var showCustomTexts by rememberSaveable { mutableStateOf(false) }
     var showHomeElements by rememberSaveable { mutableStateOf(false) }
     var showServerInfo by rememberSaveable { mutableStateOf(false) }
+    var showServerSort by rememberSaveable { mutableStateOf(false) }
 
     if (showCustomTexts) {
         CustomTextsDialog(
@@ -202,13 +204,30 @@ fun ChumpyInterfaceScreen(
     }
 
     if (showServerInfo) {
-        ServerInfoPickerDialog(
+        OptionPickerDialog(
+            title = tr("Подпись под серверами", "Caption under servers"),
+            options = ServerInfo.entries,
             current = settings.serverInfo,
+            label = { it.title },
             onSelect = { info ->
                 onUpdateSettings(settings.copy(serverInfo = info))
                 showServerInfo = false
             },
             onDismiss = { showServerInfo = false },
+        )
+    }
+
+    if (showServerSort) {
+        OptionPickerDialog(
+            title = tr("Порядок серверов", "Server order"),
+            options = ServerSort.entries,
+            current = settings.sort,
+            label = { it.title },
+            onSelect = { sort ->
+                onUpdateSettings(settings.copy(sort = sort))
+                showServerSort = false
+            },
+            onDismiss = { showServerSort = false },
         )
     }
 
@@ -371,6 +390,14 @@ fun ChumpyInterfaceScreen(
                     onChange = { single ->
                         onUpdateSettings(settings.copy(view = if (single) ServerView.Single else ServerView.Groups))
                     },
+                )
+            },
+            {
+                ScreenLinkRow(
+                    title = tr("Порядок серверов", "Server order"),
+                    supporting = settings.sort.title,
+                    icon = R.drawable.chumpy_ic_sort,
+                    onClick = { showServerSort = true },
                 )
             },
             {
@@ -617,24 +644,15 @@ fun ChumpyConnectionScreen(
         // Group 2: Smart Auto Select & Chain & Anti-Censorship
         SettingsGroup(
             {
-                ToggleRow(
-                    title = tr("Умный автовыбор", "Smart auto select"),
-                    supporting = tr(
-                        "Автоматически выбирает самый быстрый рабочий сервер",
-                        "Automatically picks the fastest working server",
-                    ),
-                    icon = R.drawable.chumpy_ic_explore,
-                    checked = settings.autoSelect,
-                    onChange = { checked ->
-                        onChange(settings.copy(autoSelect = checked, autoFeature = if (checked) true else settings.autoFeature))
-                    },
-                )
-            },
-            {
+                val autoOn = settings.autoFeature && settings.autoSelect
                 ScreenLinkRow(
-                    title = tr("Параметры автовыбора", "Auto select settings"),
-                    supporting = tr("Белые списки, исключения, закреплённые, интервал", "Whitelists, exclusions, pins, interval"),
-                    icon = R.drawable.chumpy_ic_tune,
+                    title = tr("Умный автовыбор", "Smart auto select"),
+                    supporting = if (autoOn) {
+                        tr("Вкл • белые списки, исключения, закреплённые", "On • whitelists, exclusions, pins")
+                    } else {
+                        tr("Выкл • открывает параметры автовыбора", "Off • configure smart auto select")
+                    },
+                    icon = R.drawable.chumpy_ic_explore,
                     onClick = { onOpenPage(SettingsPage.Auto) },
                 )
             },
@@ -683,7 +701,7 @@ fun ChumpyConnectionScreen(
                     onChange = { checked -> onChange(settings.copy(killSwitch = checked)) },
                 )
             },
-            isVisible = { idx -> idx != 5 || !settings.proxyMode },
+            isVisible = { idx -> idx != 4 || !settings.proxyMode },
         )
 
         // Group 3: Proxy Mode & Port (matches Screenshot 3 SOCKS field)
@@ -1065,20 +1083,23 @@ private fun LanguagePickerDialog(
 }
 
 @Composable
-private fun ServerInfoPickerDialog(
-    current: ServerInfo,
-    onSelect: (ServerInfo) -> Unit,
+private fun <T> OptionPickerDialog(
+    title: String,
+    options: List<T>,
+    current: T,
+    label: (T) -> String,
+    onSelect: (T) -> Unit,
     onDismiss: () -> Unit,
 ) {
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text(tr("Подпись под серверами", "Caption under servers")) },
+        title = { Text(title) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                ServerInfo.entries.forEach { info ->
-                    val chosen = info == current
+                options.forEach { option ->
+                    val chosen = option == current
                     Surface(
-                        onClick = { onSelect(info) },
+                        onClick = { onSelect(option) },
                         shape = RoundedCornerShape(14.dp),
                         color = if (chosen) MaterialTheme.colorScheme.primaryContainer else Color.Transparent,
                         modifier = Modifier.fillMaxWidth(),
@@ -1088,7 +1109,7 @@ private fun ServerInfoPickerDialog(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.SpaceBetween,
                         ) {
-                            Text(text = info.title, style = MaterialTheme.typography.bodyLarge)
+                            Text(text = label(option), style = MaterialTheme.typography.bodyLarge)
                             if (chosen) {
                                 Icon(
                                     painter = painterResource(R.drawable.chumpy_ic_check),

@@ -251,11 +251,11 @@ fun ChumpyServersScreen(
     }
 
     val grouped = remember(profiles, settings.view) {
-        val all = Subscription.sections(profiles)
         if (settings.view == ServerView.Single) {
-            listOf(Section("", all.flatMap { it.items }))
+            val raw = profiles.filterNot { it.placeholder }
+            if (raw.isEmpty()) emptyList() else listOf(Section("", raw))
         } else {
-            all
+            Subscription.sections(profiles)
         }
     }
     val filtered = remember(grouped, searchQuery) {
@@ -370,7 +370,6 @@ fun ChumpyServersScreen(
                     UtilityChipRow(
                         totalCount = totalCount,
                         sort = settings.sort,
-                        view = settings.view,
                         pinging = pinging,
                         pingProgress = pingProgress,
                         searchOpen = searchOpen,
@@ -389,10 +388,6 @@ fun ChumpyServersScreen(
                                 }
                                 onPingSub(activeSubId, targets)
                             }
-                        },
-                        onToggleView = {
-                            val next = if (settings.view == ServerView.Groups) ServerView.Single else ServerView.Groups
-                            onUpdateSettings(settings.copy(view = next))
                         },
                         onCycleSort = {
                             val entries = ServerSort.entries
@@ -563,13 +558,11 @@ private fun addInputSubmit(
 private fun UtilityChipRow(
     totalCount: Int,
     sort: ServerSort,
-    view: ServerView,
     pinging: Boolean,
     pingProgress: Pair<Int, Int>,
     searchOpen: Boolean,
     onToggleSearch: () -> Unit,
     onTogglePing: () -> Unit,
-    onToggleView: () -> Unit,
     onCycleSort: () -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
@@ -604,15 +597,11 @@ private fun UtilityChipRow(
         StripChip(
             icon = R.drawable.chumpy_ic_public,
             text = tr("Серверов: $totalCount", "Servers: $totalCount"),
-            onClick = {
-                poke()
-                onToggleView()
-            },
         )
         val sortLabel = when (sort) {
-            ServerSort.Default -> tr("По конфигу", "Config")
+            ServerSort.Default -> tr("По подписке", "Subscription")
             ServerSort.Ping -> tr("По пингу", "Ping")
-            ServerSort.Name -> tr("А–Я", "A–Z")
+            ServerSort.Name -> tr("По названию", "Name")
         }
         StripChip(
             icon = R.drawable.chumpy_ic_sort,
@@ -673,16 +662,10 @@ private fun StripTile(
 private fun StripChip(
     icon: Int,
     text: String,
-    onClick: () -> Unit,
+    onClick: (() -> Unit)? = null,
 ) {
     val colors = MaterialTheme.colorScheme
-    Surface(
-        onClick = onClick,
-        shape = RoundedCornerShape(14.dp),
-        color = colors.surfaceContainer.withSurfaceOpacity(),
-        contentColor = colors.onSurfaceVariant,
-        modifier = Modifier.height(36.dp),
-    ) {
+    val content: @Composable () -> Unit = {
         Row(
             modifier = Modifier.padding(horizontal = 12.dp),
             horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -700,6 +683,24 @@ private fun StripChip(
                 overflow = TextOverflow.Ellipsis,
             )
         }
+    }
+    if (onClick != null) {
+        Surface(
+            onClick = onClick,
+            shape = RoundedCornerShape(14.dp),
+            color = colors.surfaceContainer.withSurfaceOpacity(),
+            contentColor = colors.onSurfaceVariant,
+            modifier = Modifier.height(36.dp),
+            content = content,
+        )
+    } else {
+        Surface(
+            shape = RoundedCornerShape(14.dp),
+            color = colors.surfaceContainer.withSurfaceOpacity(),
+            contentColor = colors.onSurfaceVariant,
+            modifier = Modifier.height(36.dp),
+            content = content,
+        )
     }
 }
 

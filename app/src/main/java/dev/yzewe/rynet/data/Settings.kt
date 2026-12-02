@@ -63,9 +63,9 @@ enum class ThemeMode(val key: String, private val ruTitle: String, private val e
 }
 
 enum class ServerSort(val key: String, private val ruTitle: String, private val enTitle: String) {
-    Default("default", "По умолчанию", "Default"),
+    Default("default", "По подписке", "Subscription order"),
     Ping("ping", "По пингу", "By ping"),
-    Name("name", "А–Я", "A–Z")
+    Name("name", "По названию", "By name")
     ;
 
     val title: String get() = tr(ruTitle, enTitle)
@@ -202,7 +202,7 @@ data class Settings(
     val pingMode: PingMode = PingMode.ProxyWarm,
     val pingOnStart: Boolean = false,
     val sort: ServerSort = ServerSort.Default,
-    val view: ServerView = ServerView.Single,
+    val view: ServerView = ServerView.Groups,
     val sectionRadius: Int = 16,
     val sectionDivider: SectionDivider = SectionDivider.Gap,
     val serverInfo: ServerInfo = ServerInfo.Description,
@@ -492,7 +492,7 @@ data class Settings(
                 pingMode = PingMode.of(o.optString("pingMode")) ?: PingMode.ProxyWarm,
                 pingOnStart = o.optBoolean("pingOnStart", false),
                 sort = ServerSort.of(o.optString("sort")) ?: ServerSort.Default,
-                view = ServerView.of(o.optString("view")) ?: ServerView.Single,
+                view = ServerView.of(o.optString("view")) ?: ServerView.Groups,
                 sectionRadius = o.optInt("sectionRadius", 16).coerceIn(0, 32),
                 sectionDivider = SectionDivider.of(o.optString("sectionDivider")) ?: SectionDivider.Gap,
                 serverInfo = ServerInfo.of(o.optString("serverInfo")) ?: ServerInfo.Description,

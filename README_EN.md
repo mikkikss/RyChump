@@ -16,7 +16,7 @@
 
 <p align="center">
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-GPL--3.0-blue.svg" alt="License: GPL-3.0"></a>
-  <img src="https://img.shields.io/badge/Version-1.0.1-brightgreen" alt="Version: 1.0.1">
+  <img src="https://img.shields.io/badge/Version-1.0.2-brightgreen" alt="Version: 1.0.2">
   <img src="https://img.shields.io/badge/Android-8.0%2B-3DDC84?logo=android&logoColor=white" alt="Android 8.0+">
   <img src="https://img.shields.io/badge/Core-ryNet%20v1.21.1%20(Rust)-6FACED" alt="Core: ryNet v1.21.1">
   <img src="https://img.shields.io/badge/UI-Material%203%20Expressive-9C27B0" alt="UI: Material 3 Expressive">
@@ -56,7 +56,7 @@
 ### RyChump Enhancements & Customization
 - **Faster Tunnel Startup** — cached DNS host resolution (`hosts.json`) with async refresh, 350 ms primary DNS timeouts, and immediate connection state with background verification/failover.
 - **Unified Ping Everywhere** — defaults to **`Via server ×2`** (`Proxy ×2`), keeps Home live ping synchronized with the Servers tab, and lets pull-to-refresh (`WavyPullToRefresh`) ping all servers in the active subscription.
-- **Unified Server List & Custom Captions** — defaults to combining all servers into one flat list (with a toggle in Interface settings) and lets you pick the server row caption (`From subscription`, `Protocol`, `Protocol & port`, `Port`, or `Nothing`) without exposing raw hostnames.
+- **Flexible Server List, Sorting & Custom Captions** — keeps subscription groups enabled by default, lets you toggle **"Don't split into groups"** in Interface settings, pick the server order (`Subscription order`, `By ping`, `By name`), and customize the row caption (`From subscription`, `Protocol`, `Protocol & port`, `Port`, or `Nothing`) without exposing raw hostnames.
 - **Full Label & Greeting Editor** — customize app brand title (defaults to `RyChump`), About subtitle, Home headline mode (`By time of day` with custom morning/afternoon/evening/night strings, `Custom`, or `Hide`), and all connection status labels.
 - **Switchable Home Screen Style (`Chumpy ↔ ryNet`)** — toggle between the expressive Chumpy Home view and ryNet's grain-orb Home view with individual Home chip toggles (timer, ping, live speed `↓/↑`, loss, brand).
 - **Signature Icon & Multi-Style Switcher** — defaults to the **RyChump** emblem (matching the banner) and lets you switch to **Chumpy** (4 variants), the original **ryNet** logo, or a custom gallery image via the `+` button, with automatic alpha-mask generation for the status bar tray & Quick Settings tile plus Home, About, notification, and widget support.

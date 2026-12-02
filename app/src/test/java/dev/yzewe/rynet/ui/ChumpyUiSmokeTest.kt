@@ -314,8 +314,10 @@ class ChumpyUiSmokeTest {
         rule.onNodeWithText("Стиль главного экрана").assertExists()
         rule.onNodeWithText("Надписи и приветствия").assertExists()
         rule.onNodeWithText("Не делить на группы").assertExists()
+        rule.onNodeWithText("Порядок серверов").assertExists()
         rule.onNodeWithText("Подпись под серверами").assertExists()
         rule.onNodeWithText("Флаг по IP выхода").assertExists()
+        assertEquals(dev.yzewe.rynet.data.ServerView.Groups, Settings().view)
     }
 
     @Test

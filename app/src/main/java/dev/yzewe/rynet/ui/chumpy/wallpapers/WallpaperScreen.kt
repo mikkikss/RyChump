@@ -171,7 +171,6 @@ fun WallpaperScreen(
         if (importError == null) {
             onSettings {
                 it.copy(
-                    accent = Accent.WALLPAPER_1,
                     wallpaperDim = 0.10f,
                     wallpaperDimScreens = 0.60f,
                     wallpaperBlur = 0.30f,
