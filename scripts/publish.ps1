@@ -3,7 +3,7 @@ param(
     [string]$Version = "",
     [string]$Repo = "mikkikss/RyChump",
     [string]$CommitMessage = "",
-    [string]$CoAuthor = "Google Antigravity <noreply@google.com>",
+    [string]$CoAuthor = "",
     [string]$Notes = "",
     [string]$NotesFile = "",
     [switch]$SkipTests,
