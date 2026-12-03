@@ -5,10 +5,14 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.swipeDown
+import androidx.compose.ui.test.swipeUp
 import androidx.test.core.app.ApplicationProvider
 import dev.yzewe.rynet.data.AppIcon
 import dev.yzewe.rynet.data.Group
@@ -635,5 +639,114 @@ class ChumpyUiSmokeTest {
 
         assertEquals("sub1", selected?.first)
         assertEquals("de-1", selected?.second?.remarks)
+    }
+
+    @Test
+    fun homeScreenExpandedServerListScrollsUpWithoutClosingAndCollapsesAtTop() {
+        val profiles = (1..24).map { idx ->
+            Profile(
+                remarks = "srv-$idx",
+                name = "🇩🇪 Server $idx",
+                flag = "🇩🇪",
+                group = Group.Main,
+                kind = "VLESS",
+                supported = true,
+                hosts = listOf("s$idx.example.com"),
+                server = "s$idx.example.com",
+            )
+        }
+        val sub = Sub(
+            id = "sub1",
+            info = SubInfo("https://example.com", "MainSub", 0L, 0L, 0L, 0L, 0L, null),
+        )
+        rule.mainClock.autoAdvance = false
+        rule.setContent {
+            ChumpyTheme(ChumpyUiSettings(themeMode = ThemeMode.Dark)) {
+                ChumpyHomeScreen(
+                    state = ChumpyHomeState(
+                        subscriptionName = "MainSub",
+                        sub = sub.info,
+                        vpn = VpnState(Status.Off),
+                        profile = profiles.first(),
+                        ping = 42,
+                    ),
+                    onToggle = {},
+                    onOpenServers = {},
+                    onPingCurrent = {},
+                    onOpenStats = {},
+                    onOpenAutoWhy = {},
+                    onOpenChain = {},
+                    onGeoDownload = {},
+                    onDismissAlert = {},
+                    onDismissUiError = {},
+                    serversDrawer = HomeServersDrawerState(
+                        subs = listOf(sub),
+                        shownSubId = "sub1",
+                        selection = Selection("sub1", "srv-1"),
+                        profiles = profiles,
+                        pings = profiles.associate { it.remarks to 40 },
+                        pingErrors = emptyMap(),
+                        pinging = false,
+                        waiting = { false },
+                        settings = Settings(),
+                        onShowSub = {},
+                        onSelectProfile = { _, _ -> },
+                        onPingSub = { _, _ -> },
+                        onStopPing = {},
+                    ),
+                )
+            }
+        }
+        rule.mainClock.advanceTimeBy(500)
+        rule.onNodeWithTag("home_server_card").assertIsDisplayed()
+
+        rule.onNodeWithText("Server 1").performClick()
+        rule.mainClock.advanceTimeBy(800)
+
+        rule.onNodeWithTag("home_server_drawer_list").assertIsDisplayed()
+        rule.onNodeWithText("Server 1").assertIsDisplayed()
+
+        // Scroll down through the list twice so Server 1 scrolls off-screen.
+        repeat(2) {
+            rule.onNodeWithTag("home_server_drawer_list").performTouchInput {
+                swipeUp(
+                    startY = bottom * 0.85f,
+                    endY = top + (bottom - top) * 0.15f,
+                    durationMillis = 200,
+                )
+            }
+            rule.mainClock.advanceTimeBy(400)
+        }
+        rule.mainClock.advanceTimeBy(400)
+        rule.onNodeWithTag("home_server_drawer_list").assertIsDisplayed()
+        assertEquals(0, rule.onAllNodesWithText("Server 1").fetchSemanticsNodes().size)
+
+        // Scroll back up — drawer MUST stay open while scrolling back to the top!
+        repeat(3) {
+            if (rule.onAllNodesWithText("Server 1").fetchSemanticsNodes().isEmpty()) {
+                rule.onNodeWithTag("home_server_drawer_list").performTouchInput {
+                    swipeDown(
+                        startY = top + (bottom - top) * 0.25f,
+                        endY = bottom * 0.80f,
+                        durationMillis = 200,
+                    )
+                }
+                rule.mainClock.advanceTimeBy(400)
+            }
+        }
+        rule.mainClock.advanceTimeBy(600)
+        rule.onNodeWithTag("home_server_drawer_list").assertIsDisplayed()
+        rule.onNodeWithText("Server 1").assertIsDisplayed()
+
+        // Now already at the very top: swiping down collapses the drawer cleanly.
+        rule.onNodeWithTag("home_server_drawer_list").performTouchInput {
+            swipeDown(
+                startY = top + (bottom - top) * 0.2f,
+                endY = bottom * 0.9f,
+                durationMillis = 200,
+            )
+        }
+        rule.mainClock.advanceTimeBy(1000)
+        assertEquals(0, rule.onAllNodesWithTag("home_server_drawer_list").fetchSemanticsNodes().size)
     }
 }

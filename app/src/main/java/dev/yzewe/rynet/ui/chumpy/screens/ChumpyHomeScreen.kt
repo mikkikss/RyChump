@@ -25,6 +25,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.Orientation
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.draggable
 import androidx.compose.foundation.gestures.rememberDraggableState
 import androidx.compose.foundation.horizontalScroll
@@ -52,7 +53,9 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
@@ -67,18 +70,24 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.Stable
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
@@ -89,7 +98,10 @@ import androidx.compose.ui.graphics.lerp as lerpColor
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -97,6 +109,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.lerp
@@ -150,6 +163,7 @@ import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
 import kotlin.math.sin
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -176,6 +190,7 @@ data class ChumpyHomeState(
     val uiError: String? = null,
 )
 
+@Stable
 data class HomeServersDrawerState(
     val subs: List<Sub>,
     val shownSubId: String?,
@@ -223,7 +238,8 @@ fun ChumpyHomeScreen(
 
     val scroll = rememberScrollState()
     val drawerProgress = remember { Animatable(0f) }
-    val isExpanded by remember { derivedStateOf { drawerProgress.value > 0.5f } }
+    var drawerExpandedMode by remember { mutableStateOf(false) }
+    val drawerOpen by remember { derivedStateOf { drawerProgress.value > 0.01f } }
     val contentUnderBar by remember {
         derivedStateOf { scroll.canScrollForward || scroll.canScrollBackward }
     }
@@ -235,21 +251,21 @@ fun ChumpyHomeScreen(
     val onStage = LocalPageOnStage.current
 
     LaunchedEffect(onStage) {
-        if (!onStage && drawerProgress.value > 0f) {
+        if (!onStage && (drawerProgress.value > 0f || drawerExpandedMode)) {
             drawerProgress.snapTo(0f)
+            drawerExpandedMode = false
         }
     }
 
     val drawerSpring = remember {
-        spring<Float>(dampingRatio = 0.82f, stiffness = 360f)
+        spring<Float>(dampingRatio = 0.90f, stiffness = 320f)
     }
 
     suspend fun settleDrawer(target: Float, velocityPx: Float = 0f, rangePx: Float = 1f) {
-        val current = drawerProgress.value
-        val wasExpanded = current > 0.5f
         val wantExpanded = target > 0.5f
-        if (wasExpanded != wantExpanded) poke()
-        val initialVel = if (rangePx > 1f) (-velocityPx / rangePx).coerceIn(-12f, 12f) else 0f
+        if (drawerExpandedMode != wantExpanded) poke()
+        drawerExpandedMode = wantExpanded
+        val initialVel = if (rangePx > 1f) (-velocityPx / rangePx).coerceIn(-8f, 8f) else 0f
         drawerProgress.animateTo(
             targetValue = target,
             animationSpec = drawerSpring,
@@ -257,7 +273,7 @@ fun ChumpyHomeScreen(
         )
     }
 
-    BackHandler(enabled = serversDrawer != null && drawerProgress.value > 0.01f) {
+    BackHandler(enabled = serversDrawer != null && drawerOpen) {
         scope.launch { settleDrawer(0f) }
     }
 
@@ -279,47 +295,70 @@ fun ChumpyHomeScreen(
             val topClearance = statusBarTop + 14.dp
             val expandedHeight = (maxHeight - topClearance - bottomGap)
                 .coerceAtLeast((collapsedHeight + 180.dp).coerceAtMost(maxHeight - bottomGap))
+            val expandedHeightPx = with(density) { expandedHeight.roundToPx() }
             val dragRangeDp = (expandedHeight - collapsedHeight).coerceAtLeast(120.dp)
             val dragRangePx = with(density) { dragRangeDp.toPx() }.coerceAtLeast(1f)
-            val currentCardHeight = lerp(collapsedHeight, expandedHeight, drawerProgress.value)
 
-            val outerNestedScroll = remember(dragRangePx) {
+            fun applyDragDelta(deltaPx: Float): Float {
+                if (serversDrawer == null) return 0f
+                val current = drawerProgress.value
+                val next = (current - deltaPx / dragRangePx).coerceIn(0f, 1f)
+                val consumedPx = (current - next) * dragRangePx
+                scope.launch(start = CoroutineStart.UNDISPATCHED) {
+                    drawerProgress.snapTo(next)
+                }
+                return consumedPx
+            }
+
+            fun finishDrag(velocityPx: Float) {
+                if (serversDrawer == null) return
+                scope.launch {
+                    val p = drawerProgress.value
+                    val target = if (drawerExpandedMode) {
+                        when {
+                            velocityPx > 450f -> 0f
+                            velocityPx < -450f -> 1f
+                            p < 0.72f -> 0f
+                            else -> 1f
+                        }
+                    } else {
+                        when {
+                            velocityPx < -450f -> 1f
+                            velocityPx > 450f -> 0f
+                            p > 0.28f -> 1f
+                            else -> 0f
+                        }
+                    }
+                    settleDrawer(target, velocityPx, dragRangePx)
+                }
+            }
+
+            val heroNestedScroll = remember(dragRangePx, drawerExpandedMode) {
                 object : NestedScrollConnection {
                     override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
-                        if (serversDrawer == null || source != NestedScrollSource.UserInput) return Offset.Zero
-                        val p = drawerProgress.value
-                        if (p > 0.001f) {
-                            val next = (p - available.y / dragRangePx).coerceIn(0f, 1f)
-                            val consumedDeltaP = p - next
-                            scope.launch { drawerProgress.snapTo(next) }
-                            return Offset(0f, consumedDeltaP * dragRangePx)
+                        if (serversDrawer == null || drawerExpandedMode || source != NestedScrollSource.UserInput) {
+                            return Offset.Zero
+                        }
+                        if (drawerProgress.value > 0.001f) {
+                            return Offset(0f, applyDragDelta(available.y))
                         }
                         return Offset.Zero
                     }
 
                     override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset {
-                        if (serversDrawer == null || source != NestedScrollSource.UserInput) return Offset.Zero
+                        if (serversDrawer == null || drawerExpandedMode || source != NestedScrollSource.UserInput) {
+                            return Offset.Zero
+                        }
                         if (available.y < 0f && drawerProgress.value < 1f) {
-                            val p = drawerProgress.value
-                            val next = (p - available.y / dragRangePx).coerceIn(0f, 1f)
-                            val consumedDeltaP = p - next
-                            scope.launch { drawerProgress.snapTo(next) }
-                            return Offset(0f, consumedDeltaP * dragRangePx)
+                            return Offset(0f, applyDragDelta(available.y))
                         }
                         return Offset.Zero
                     }
 
                     override suspend fun onPreFling(available: Velocity): Velocity {
-                        if (serversDrawer == null) return Velocity.Zero
-                        val p = drawerProgress.value
-                        if (p in 0.001f..0.999f) {
-                            val target = when {
-                                available.y < -450f -> 1f
-                                available.y > 450f -> 0f
-                                p >= 0.35f -> 1f
-                                else -> 0f
-                            }
-                            scope.launch { settleDrawer(target, available.y, dragRangePx) }
+                        if (serversDrawer == null || drawerExpandedMode) return Velocity.Zero
+                        if (drawerProgress.value > 0.001f) {
+                            finishDrag(available.y)
                             return available
                         }
                         return Velocity.Zero
@@ -328,10 +367,7 @@ fun ChumpyHomeScreen(
             }
 
             val areaDragState = rememberDraggableState { delta ->
-                if (serversDrawer != null) {
-                    val next = (drawerProgress.value - delta / dragRangePx).coerceIn(0f, 1f)
-                    scope.launch { drawerProgress.snapTo(next) }
-                }
+                applyDragDelta(delta)
             }
 
             Box(
@@ -339,137 +375,127 @@ fun ChumpyHomeScreen(
                     .fillMaxSize()
                     .then(
                         if (serversDrawer != null) {
-                            Modifier
-                                .nestedScroll(outerNestedScroll)
-                                .draggable(
-                                    orientation = Orientation.Vertical,
-                                    state = areaDragState,
-                                    onDragStopped = { velocity ->
-                                        val p = drawerProgress.value
-                                        val target = when {
-                                            velocity < -450f -> 1f
-                                            velocity > 450f -> 0f
-                                            p >= 0.35f -> 1f
-                                            else -> 0f
-                                        }
-                                        scope.launch { settleDrawer(target, velocity, dragRangePx) }
-                                    },
-                                )
+                            Modifier.draggable(
+                                orientation = Orientation.Vertical,
+                                state = areaDragState,
+                                enabled = !drawerExpandedMode,
+                                onDragStopped = { velocity -> finishDrag(velocity) },
+                            )
                         } else {
                             Modifier
                         },
                     ),
             ) {
-                val heroAlpha = (1f - drawerProgress.value * 2.2f).coerceIn(0f, 1f)
-                val heroScale = lerpFloat(1f, 0.93f, drawerProgress.value)
-                val heroShiftPx = with(density) { 40.dp.toPx() } * drawerProgress.value
-
-                if (heroAlpha > 0.005f) {
-                    Column(
-                        modifier = Modifier
-                            .align(Alignment.BottomStart)
-                            .fillMaxWidth()
-                            .padding(bottom = collapsedHeight + bottomGap)
-                            .verticalScroll(scroll, enabled = drawerProgress.value < 0.05f)
-                            .graphicsLayer {
-                                alpha = heroAlpha
-                                scaleX = heroScale
-                                scaleY = heroScale
-                                translationY = -heroShiftPx
-                            },
-                    ) {
-                        val context = LocalContext.current
-                        val ui = LocalUiSettings.current
-                        val customIcon = remember(ui.useCustomIcon, ui.customIconEpoch) {
-                            if (ui.useCustomIcon) CustomIconStore.loadBitmap(context)?.asImageBitmap() else null
-                        }
-                        val currentIcon = remember(ui.useCustomIcon, ui.customIconEpoch) {
-                            AppIcon.current(context)
-                        }
-                        val brand = ui.appBrandTitle.trim()
-                        val showBrandRow = ui.showHomeBrand && brand.isNotEmpty()
-                        if (showBrandRow) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                if (customIcon != null) {
-                                    Image(
-                                        bitmap = customIcon,
-                                        contentDescription = null,
-                                        contentScale = ContentScale.Crop,
-                                        modifier = Modifier
-                                            .size(24.dp)
-                                            .clip(RoundedCornerShape(7.dp)),
-                                    )
-                                } else {
-                                    BuiltInAppIconBadge(
-                                        variant = currentIcon,
-                                        modifier = Modifier.size(24.dp),
-                                        shape = RoundedCornerShape(7.dp),
-                                        borderWidth = 0.dp,
-                                    )
-                                }
-                                Text(
-                                    text = brand,
-                                    style = MaterialTheme.typography.titleMedium,
-                                    color = titleColor,
+                val heroMaxShiftPx = with(density) { 40.dp.toPx() }
+                Column(
+                    modifier = Modifier
+                        .align(Alignment.BottomStart)
+                        .fillMaxWidth()
+                        .padding(bottom = collapsedHeight + bottomGap)
+                        .then(
+                            if (serversDrawer != null) Modifier.nestedScroll(heroNestedScroll) else Modifier,
+                        )
+                        .verticalScroll(scroll, enabled = !drawerExpandedMode)
+                        .graphicsLayer {
+                            val p = drawerProgress.value.coerceIn(0f, 1f)
+                            alpha = (1f - p * 2.2f).coerceIn(0f, 1f)
+                            val s = lerpFloat(1f, 0.93f, p)
+                            scaleX = s
+                            scaleY = s
+                            translationY = -heroMaxShiftPx * p
+                        },
+                ) {
+                    val context = LocalContext.current
+                    val ui = LocalUiSettings.current
+                    val customIcon = remember(ui.useCustomIcon, ui.customIconEpoch) {
+                        if (ui.useCustomIcon) CustomIconStore.loadBitmap(context)?.asImageBitmap() else null
+                    }
+                    val currentIcon = remember(ui.useCustomIcon, ui.customIconEpoch) {
+                        AppIcon.current(context)
+                    }
+                    val brand = ui.appBrandTitle.trim()
+                    val showBrandRow = ui.showHomeBrand && brand.isNotEmpty()
+                    if (showBrandRow) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            if (customIcon != null) {
+                                Image(
+                                    bitmap = customIcon,
+                                    contentDescription = null,
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier
+                                        .size(24.dp)
+                                        .clip(RoundedCornerShape(7.dp)),
                                 )
-                            }
-                        }
-                        val greeting = rememberGreetingText(ui)
-                        if (!greeting.isNullOrBlank()) {
-                            if (showBrandRow) {
-                                Spacer(Modifier.height(4.dp))
+                            } else {
+                                BuiltInAppIconBadge(
+                                    variant = currentIcon,
+                                    modifier = Modifier.size(24.dp),
+                                    shape = RoundedCornerShape(7.dp),
+                                    borderWidth = 0.dp,
+                                )
                             }
                             Text(
-                                text = greeting,
-                                style = MaterialTheme.typography.displayMedium,
-                                color = greetingColor,
+                                text = brand,
+                                style = MaterialTheme.typography.titleMedium,
+                                color = titleColor,
                             )
                         }
-
-                        Spacer(Modifier.height(16.dp))
-                        HomeInfoChips(
-                            state = state,
-                            onPingCurrent = onPingCurrent,
-                            onOpenStats = onOpenStats,
-                            onOpenAutoWhy = onOpenAutoWhy,
-                            onOpenChain = onOpenChain,
-                            onOpenWhitelist = onOpenWhitelist,
-                        )
-
-                        Spacer(Modifier.height(12.dp))
-                        val activeError = state.uiError ?: state.vpn.error
-                        HomeAppear(visible = activeError != null) {
-                            activeError?.let { msg ->
-                                ErrorCard(
-                                    message = msg,
-                                    supporting = tr("Подробности в Статистике → Логи ядра", "See details in Stats → Core logs"),
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(bottom = 10.dp)
-                                        .then(
-                                            if (state.uiError != null) Modifier.clickable(onClick = onDismissUiError) else Modifier,
-                                        ),
-                                )
-                            }
+                    }
+                    val greeting = rememberGreetingText(ui)
+                    if (!greeting.isNullOrBlank()) {
+                        if (showBrandRow) {
+                            Spacer(Modifier.height(4.dp))
                         }
-                        HomeAppear(visible = state.geoWarn) {
-                            GeoWarnCard(
-                                busy = state.geoBusy,
-                                onDownload = onGeoDownload,
+                        Text(
+                            text = greeting,
+                            style = MaterialTheme.typography.displayMedium,
+                            color = greetingColor,
+                        )
+                    }
+
+                    Spacer(Modifier.height(16.dp))
+                    HomeInfoChips(
+                        state = state,
+                        onPingCurrent = onPingCurrent,
+                        onOpenStats = onOpenStats,
+                        onOpenAutoWhy = onOpenAutoWhy,
+                        onOpenChain = onOpenChain,
+                        onOpenWhitelist = onOpenWhitelist,
+                    )
+
+                    Spacer(Modifier.height(12.dp))
+                    val activeError = state.uiError ?: state.vpn.error
+                    HomeAppear(visible = activeError != null) {
+                        activeError?.let { msg ->
+                            ErrorCard(
+                                message = msg,
+                                supporting = tr("Подробности в Статистике → Логи ядра", "See details in Stats → Core logs"),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(bottom = 10.dp)
+                                    .then(
+                                        if (state.uiError != null) Modifier.clickable(onClick = onDismissUiError) else Modifier,
+                                    ),
+                            )
+                        }
+                    }
+                    HomeAppear(visible = state.geoWarn) {
+                        GeoWarnCard(
+                            busy = state.geoBusy,
+                            onDownload = onGeoDownload,
+                            modifier = Modifier.padding(bottom = 10.dp),
+                        )
+                    }
+                    HomeAppear(visible = state.alert != null) {
+                        state.alert?.let { alert ->
+                            ExpiryAlertCard(
+                                alert = alert,
+                                onDismiss = { onDismissAlert(alert.sub) },
                                 modifier = Modifier.padding(bottom = 10.dp),
                             )
-                        }
-                        HomeAppear(visible = state.alert != null) {
-                            state.alert?.let { alert ->
-                                ExpiryAlertCard(
-                                    alert = alert,
-                                    onDismiss = { onDismissAlert(alert.sub) },
-                                    modifier = Modifier.padding(bottom = 10.dp),
-                                )
-                            }
                         }
                     }
                 }
@@ -477,34 +503,18 @@ fun ChumpyHomeScreen(
                 HomeExpandableServerCard(
                     state = state,
                     serversDrawer = serversDrawer,
-                    progress = drawerProgress.value,
                     currentProgress = { drawerProgress.value },
-                    isExpanded = isExpanded,
-                    dragRangePx = dragRangePx,
-                    currentHeight = currentCardHeight,
+                    drawerExpandedMode = drawerExpandedMode,
+                    collapsedHeightPx = collapsedHeightPx,
+                    expandedHeight = expandedHeight,
+                    expandedHeightPx = expandedHeightPx,
                     onMeasureCollapsedHeight = { h ->
                         if (drawerProgress.value < 0.01f && h > 0 && h != collapsedHeightPx) {
                             collapsedHeightPx = h
                         }
                     },
-                    onDragDelta = { delta ->
-                        if (serversDrawer != null) {
-                            val next = (drawerProgress.value - delta / dragRangePx).coerceIn(0f, 1f)
-                            scope.launch { drawerProgress.snapTo(next) }
-                        }
-                    },
-                    onDragEnd = { velocity ->
-                        if (serversDrawer != null) {
-                            val p = drawerProgress.value
-                            val target = when {
-                                velocity < -450f -> 1f
-                                velocity > 450f -> 0f
-                                p >= 0.35f -> 1f
-                                else -> 0f
-                            }
-                            scope.launch { settleDrawer(target, velocity, dragRangePx) }
-                        }
-                    },
+                    onDragDelta = ::applyDragDelta,
+                    onDragEnd = ::finishDrag,
                     onExpand = {
                         if (serversDrawer != null) {
                             scope.launch { settleDrawer(1f) }
@@ -516,6 +526,7 @@ fun ChumpyHomeScreen(
                     onOpenFullServers = {
                         scope.launch {
                             drawerProgress.snapTo(0f)
+                            drawerExpandedMode = false
                             onOpenServers()
                         }
                     },
@@ -542,6 +553,8 @@ fun ChumpyHomeScreen(
 }
 
 private fun lerpFloat(start: Float, stop: Float, fraction: Float): Float = start + (stop - start) * fraction
+
+private fun lerpInt(start: Int, stop: Int, fraction: Float): Int = (start + (stop - start) * fraction).roundToInt()
 
 @Composable
 internal fun rememberGreetingText(ui: ChumpyUiSettings): String? {
@@ -820,17 +833,28 @@ private data class HomeServerFace(
 
 private const val HOME_HIGH_PING_MS = 150
 
+@Stable
+private data class PreparedHomeDrawerData(
+    val shownSub: Sub?,
+    val activeSubId: String?,
+    val selectedRemarks: String?,
+    val orderedSections: List<Section>,
+    val pinnedProfiles: List<Profile>,
+    val pinnedSet: Set<String>,
+    val totalCount: Int,
+)
+
 @Composable
 private fun HomeExpandableServerCard(
     state: ChumpyHomeState,
     serversDrawer: HomeServersDrawerState?,
-    progress: Float,
     currentProgress: () -> Float,
-    isExpanded: Boolean,
-    dragRangePx: Float,
-    currentHeight: androidx.compose.ui.unit.Dp,
+    drawerExpandedMode: Boolean,
+    collapsedHeightPx: Int,
+    expandedHeight: Dp,
+    expandedHeightPx: Int,
     onMeasureCollapsedHeight: (Int) -> Unit,
-    onDragDelta: (Float) -> Unit,
+    onDragDelta: (Float) -> Float,
     onDragEnd: (Float) -> Unit,
     onExpand: () -> Unit,
     onCollapse: () -> Unit,
@@ -858,42 +882,124 @@ private fun HomeExpandableServerCard(
         else -> state.subscriptionName
     }
 
-    val cornerRadius = lerp(24.dp, 28.dp, progress)
-    val shape = RoundedCornerShape(cornerRadius)
+    val drawerEnabled = serversDrawer != null
+    val preparedData = if (serversDrawer != null) {
+        val shownSub = remember(serversDrawer.subs, serversDrawer.shownSubId) {
+            serversDrawer.subs.firstOrNull { it.id == serversDrawer.shownSubId } ?: serversDrawer.subs.firstOrNull()
+        }
+        val activeSubId = shownSub?.id
+        val selectedRemarks = serversDrawer.selection?.takeIf { it.sub == activeSubId }?.profile
+        val grouped = remember(serversDrawer.profiles, serversDrawer.settings.view) {
+            if (serversDrawer.settings.view == ServerView.Single) {
+                val raw = serversDrawer.profiles.filterNot { it.placeholder }
+                if (raw.isEmpty()) emptyList() else listOf(Section("", raw))
+            } else {
+                Subscription.sections(serversDrawer.profiles)
+            }
+        }
+        val orderedSections = remember(grouped, serversDrawer.settings.sort, serversDrawer.pings) {
+            sorted(grouped, serversDrawer.settings.sort, serversDrawer.pings)
+        }
+        val pinnedRemarks = remember(activeSubId, serversDrawer.settings.pins) {
+            activeSubId?.let { serversDrawer.settings.pinned(it) }.orEmpty()
+        }
+        val pinnedProfiles = remember(serversDrawer.profiles, pinnedRemarks) {
+            serversDrawer.profiles.pinnedBy(pinnedRemarks)
+        }
+        val pinnedSet = remember(pinnedRemarks) { pinnedRemarks.toSet() }
+        val totalCount = remember(serversDrawer.profiles) {
+            serversDrawer.profiles.count { it.supported && !it.placeholder }
+        }
+        remember(
+            shownSub,
+            activeSubId,
+            selectedRemarks,
+            orderedSections,
+            pinnedProfiles,
+            pinnedSet,
+            totalCount,
+        ) {
+            PreparedHomeDrawerData(
+                shownSub = shownSub,
+                activeSubId = activeSubId,
+                selectedRemarks = selectedRemarks,
+                orderedSections = orderedSections,
+                pinnedProfiles = pinnedProfiles,
+                pinnedSet = pinnedSet,
+                totalCount = totalCount,
+            )
+        }
+    } else {
+        null
+    }
+
+    val compactVisible by remember { derivedStateOf { currentProgress() < 0.30f } }
+    val contentMounted by remember { derivedStateOf { currentProgress() > 0.01f } }
+
     val baseOpacity = LocalSurfaceOpacity.current
     val expandedOpacity = max(baseOpacity, 0.94f)
-    val cardAlpha = lerpFloat(baseOpacity, expandedOpacity, (progress * 1.4f).coerceIn(0f, 1f))
-    val surfaceColor = lerpColor(colors.surfaceContainer, colors.surfaceContainerHigh, progress)
-        .copy(alpha = cardAlpha)
-    val borderAlpha = 0.28f * progress
+    val collapsedBg = colors.surfaceContainer
+    val expandedBg = colors.surfaceContainerHigh
+    val outlineColor = colors.outlineVariant
     val cardDragState = rememberDraggableState { delta -> onDragDelta(delta) }
-    val drawerEnabled = serversDrawer != null
+    val compactShiftPx = with(density) { 10.dp.toPx() }
+    val contentShiftPx = with(density) { 12.dp.toPx() }
 
-    Surface(
-        shape = shape,
-        color = surfaceColor,
+    Box(
         modifier = modifier
             .fillMaxWidth()
             .testTag("home_server_card")
-            .then(
-                if (drawerEnabled && progress > 0.001f) {
-                    Modifier.height(currentHeight)
+            .layout { measurable, constraints ->
+                val p = currentProgress().coerceIn(0f, 1f)
+                val targetConstraints = if (drawerEnabled && collapsedHeightPx > 0) {
+                    val targetH = lerpInt(collapsedHeightPx, expandedHeightPx, p)
+                        .coerceIn(constraints.minHeight, constraints.maxHeight)
+                    constraints.copy(minHeight = targetH, maxHeight = targetH)
                 } else {
-                    Modifier.onSizeChanged { onMeasureCollapsedHeight(it.height) }
-                },
-            )
-            .then(
+                    constraints
+                }
+                val placeable = measurable.measure(targetConstraints)
+                layout(placeable.width, placeable.height) {
+                    placeable.placeRelative(0, 0)
+                }
+            }
+            .graphicsLayer {
+                val p = currentProgress().coerceIn(0f, 1f)
+                val r = lerp(24.dp, 28.dp, p).toPx()
+                shape = RoundedCornerShape(r)
+                clip = true
+            }
+            .drawWithContent {
+                val p = currentProgress().coerceIn(0f, 1f)
+                val cardAlpha = lerpFloat(baseOpacity, expandedOpacity, (p * 1.4f).coerceIn(0f, 1f))
+                val bg = lerpColor(collapsedBg, expandedBg, p).copy(alpha = cardAlpha)
+                drawRect(color = bg)
+                drawContent()
+                val borderAlpha = 0.28f * p
                 if (borderAlpha > 0.01f) {
-                    Modifier.border(1.dp, colors.outlineVariant.copy(alpha = borderAlpha), shape)
-                } else {
-                    Modifier
-                },
-            )
+                    val cornerPx = lerp(24.dp, 28.dp, p).toPx()
+                    val strokePx = 1.dp.toPx()
+                    drawRoundRect(
+                        color = outlineColor.copy(alpha = borderAlpha),
+                        topLeft = Offset(strokePx / 2f, strokePx / 2f),
+                        size = Size(
+                            (size.width - strokePx).coerceAtLeast(0f),
+                            (size.height - strokePx).coerceAtLeast(0f),
+                        ),
+                        cornerRadius = CornerRadius(
+                            (cornerPx - strokePx / 2f).coerceAtLeast(0f),
+                            (cornerPx - strokePx / 2f).coerceAtLeast(0f),
+                        ),
+                        style = Stroke(width = strokePx),
+                    )
+                }
+            }
             .then(
                 if (drawerEnabled) {
                     Modifier.draggable(
                         orientation = Orientation.Vertical,
                         state = cardDragState,
+                        enabled = !drawerExpandedMode,
                         onDragStopped = { v -> onDragEnd(v) },
                     )
                 } else {
@@ -901,16 +1007,18 @@ private fun HomeExpandableServerCard(
                 },
             ),
     ) {
-        Box(Modifier.fillMaxWidth()) {
-            val compactAlpha = (1f - progress / 0.35f).coerceIn(0f, 1f)
-            if (compactAlpha > 0.01f) {
+        CompositionLocalProvider(LocalContentColor provides colors.onSurface) {
+            if (compactVisible) {
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clickable(enabled = progress < 0.05f, onClick = onExpand)
+                        .wrapContentHeight(align = Alignment.Top, unbounded = true)
+                        .onSizeChanged { onMeasureCollapsedHeight(it.height) }
+                        .clickable(enabled = !drawerExpandedMode, onClick = onExpand)
                         .graphicsLayer {
-                            alpha = compactAlpha
-                            translationY = -progress * with(density) { 12.dp.toPx() }
+                            val p = currentProgress().coerceIn(0f, 1f)
+                            alpha = (1f - p / 0.28f).coerceIn(0f, 1f)
+                            translationY = -p * compactShiftPx
                         },
                 ) {
                     if (drawerEnabled) {
@@ -922,10 +1030,10 @@ private fun HomeExpandableServerCard(
                         ) {
                             Box(
                                 modifier = Modifier
-                                    .width(lerp(32.dp, 46.dp, progress))
+                                    .width(34.dp)
                                     .height(4.dp)
                                     .clip(CircleShape)
-                                    .background(colors.onSurfaceVariant.copy(alpha = lerpFloat(0.24f, 0.45f, progress))),
+                                    .background(colors.onSurfaceVariant.copy(alpha = 0.26f)),
                             )
                         }
                     }
@@ -1013,25 +1121,27 @@ private fun HomeExpandableServerCard(
                 }
             }
 
-            if (serversDrawer != null && progress > 0.01f) {
-                val contentReveal = ((progress - 0.16f) / 0.56f).coerceIn(0f, 1f)
+            if (serversDrawer != null && preparedData != null && contentMounted) {
                 HomeInlineServersContent(
                     drawer = serversDrawer,
+                    prepared = preparedData,
                     vpnStatus = state.vpn.status,
                     blocked = state.vpn.blocked,
-                    currentProgress = currentProgress,
-                    isExpanded = isExpanded,
-                    dragRangePx = dragRangePx,
+                    drawerExpandedMode = drawerExpandedMode,
                     onDragDelta = onDragDelta,
                     onDragEnd = onDragEnd,
                     onCollapse = onCollapse,
                     onOpenFullServers = onOpenFullServers,
                     onSelectProfile = onSelectProfile,
                     modifier = Modifier
-                        .fillMaxSize()
+                        .fillMaxWidth()
+                        .wrapContentHeight(align = Alignment.Top, unbounded = true)
+                        .height(expandedHeight)
                         .graphicsLayer {
-                            alpha = contentReveal
-                            translationY = (1f - contentReveal) * with(density) { 18.dp.toPx() }
+                            val p = currentProgress().coerceIn(0f, 1f)
+                            val reveal = ((p - 0.30f) / 0.48f).coerceIn(0f, 1f)
+                            alpha = reveal
+                            translationY = (1f - reveal) * contentShiftPx
                         },
                 )
             }
@@ -1042,12 +1152,11 @@ private fun HomeExpandableServerCard(
 @Composable
 private fun HomeInlineServersContent(
     drawer: HomeServersDrawerState,
+    prepared: PreparedHomeDrawerData,
     vpnStatus: Status,
     blocked: Boolean,
-    currentProgress: () -> Float,
-    isExpanded: Boolean,
-    dragRangePx: Float,
-    onDragDelta: (Float) -> Unit,
+    drawerExpandedMode: Boolean,
+    onDragDelta: (Float) -> Float,
     onDragEnd: (Float) -> Unit,
     onCollapse: () -> Unit,
     onOpenFullServers: () -> Unit,
@@ -1056,69 +1165,63 @@ private fun HomeInlineServersContent(
 ) {
     val colors = MaterialTheme.colorScheme
     val poke = rememberHapticPoke()
-    val shownSub = drawer.subs.firstOrNull { it.id == drawer.shownSubId } ?: drawer.subs.firstOrNull()
-    val activeSubId = shownSub?.id
-    val selectedRemarks = drawer.selection?.takeIf { it.sub == activeSubId }?.profile
+    val shownSub = prepared.shownSub
+    val activeSubId = prepared.activeSubId
+    val selectedRemarks = prepared.selectedRemarks
     val tunnelUp = vpnStatus == Status.On && !blocked
 
-    val grouped = remember(drawer.profiles, drawer.settings.view) {
-        if (drawer.settings.view == ServerView.Single) {
-            val raw = drawer.profiles.filterNot { it.placeholder }
-            if (raw.isEmpty()) emptyList() else listOf(Section("", raw))
-        } else {
-            Subscription.sections(drawer.profiles)
-        }
-    }
-    val orderedSections = remember(grouped, drawer.settings.sort, drawer.pings) {
-        sorted(grouped, drawer.settings.sort, drawer.pings)
-    }
-    val pinnedRemarks = remember(activeSubId, drawer.settings.pins) {
-        activeSubId?.let { drawer.settings.pinned(it) }.orEmpty()
-    }
-    val pinnedProfiles = remember(drawer.profiles, pinnedRemarks) {
-        drawer.profiles.pinnedBy(pinnedRemarks)
-    }
-    val pinnedSet = remember(pinnedRemarks) { pinnedRemarks.toSet() }
-    val totalCount = remember(drawer.profiles) { drawer.profiles.count { it.supported && !it.placeholder } }
+    val orderedSections = prepared.orderedSections
+    val pinnedProfiles = prepared.pinnedProfiles
+    val pinnedSet = prepared.pinnedSet
+    val totalCount = prepared.totalCount
 
     val listState = rememberLazyListState()
-    LaunchedEffect(isExpanded, activeSubId) {
-        if (isExpanded && selectedRemarks != null) {
-            val targetIdx = drawer.profiles.indexOfFirst { it.remarks == selectedRemarks }
-            if (targetIdx >= 0) {
-                listState.scrollToItem(targetIdx.coerceAtLeast(0))
-            }
+    LaunchedEffect(activeSubId) {
+        listState.scrollToItem(0)
+    }
+
+    var dragStartedAtTop by remember { mutableStateOf(true) }
+    var listDraggingDrawer by remember { mutableStateOf(false) }
+
+    LaunchedEffect(listState.isScrollInProgress) {
+        if (!listState.isScrollInProgress && listDraggingDrawer) {
+            listDraggingDrawer = false
+            onDragEnd(0f)
         }
     }
 
-    val listNestedScroll = remember(listState, dragRangePx) {
+    val listNestedScroll = remember(listState) {
         object : NestedScrollConnection {
             override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
                 if (source != NestedScrollSource.UserInput) return Offset.Zero
-                if (currentProgress() < 0.999f) {
-                    onDragDelta(available.y)
-                    return Offset(0f, available.y)
+                if (listDraggingDrawer) {
+                    val consumedY = onDragDelta(available.y)
+                    if (available.y < 0f && consumedY == 0f) {
+                        listDraggingDrawer = false
+                    }
+                    return Offset(0f, consumedY)
                 }
                 return Offset.Zero
             }
 
             override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset {
                 if (source != NestedScrollSource.UserInput) return Offset.Zero
-                if (available.y > 0f && listState.firstVisibleItemIndex == 0 && listState.firstVisibleItemScrollOffset == 0) {
-                    onDragDelta(available.y)
-                    return Offset(0f, available.y)
+                if (consumed.y != 0f) {
+                    dragStartedAtTop = false
+                    return Offset.Zero
+                }
+                if (dragStartedAtTop && available.y > 0f && !listState.canScrollBackward) {
+                    listDraggingDrawer = true
+                    val consumedY = onDragDelta(available.y)
+                    return Offset(0f, consumedY)
                 }
                 return Offset.Zero
             }
 
             override suspend fun onPreFling(available: Velocity): Velocity {
-                val p = currentProgress()
-                if (p in 0.001f..0.999f) {
+                if (listDraggingDrawer) {
+                    listDraggingDrawer = false
                     onDragEnd(available.y)
-                    return available
-                }
-                if (available.y > 900f && listState.firstVisibleItemIndex == 0 && listState.firstVisibleItemScrollOffset == 0) {
-                    onCollapse()
                     return available
                 }
                 return Velocity.Zero
@@ -1144,6 +1247,7 @@ private fun HomeInlineServersContent(
                 .draggable(
                     orientation = Orientation.Vertical,
                     state = headerDragState,
+                    enabled = drawerExpandedMode,
                     onDragStopped = { v -> onDragEnd(v) },
                 ),
         ) {
@@ -1261,6 +1365,12 @@ private fun HomeInlineServersContent(
                 modifier = Modifier
                     .fillMaxWidth()
                     .weight(1f)
+                    .draggable(
+                        orientation = Orientation.Vertical,
+                        state = headerDragState,
+                        enabled = drawerExpandedMode,
+                        onDragStopped = { v -> onDragEnd(v) },
+                    )
                     .padding(24.dp),
                 contentAlignment = Alignment.Center,
             ) {
@@ -1283,51 +1393,67 @@ private fun HomeInlineServersContent(
             LazyColumn(
                 state = listState,
                 contentPadding = PaddingValues(start = 12.dp, end = 12.dp, bottom = 14.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
                 modifier = Modifier
                     .fillMaxWidth()
                     .weight(1f)
+                    .testTag("home_server_drawer_list")
+                    .pointerInput(listState) {
+                        awaitPointerEventScope {
+                            while (true) {
+                                awaitFirstDown(
+                                    requireUnconsumed = false,
+                                    pass = PointerEventPass.Initial,
+                                )
+                                dragStartedAtTop = !listState.canScrollBackward
+                                listDraggingDrawer = false
+                            }
+                        }
+                    }
                     .nestedScroll(listNestedScroll),
             ) {
+                var isFirstSection = true
                 if (pinnedProfiles.isNotEmpty()) {
-                    item(key = "home-pinned") {
-                        HomeDrawerSection(
-                            title = tr("Закреплённые", "Pinned"),
-                            items = pinnedProfiles,
-                            selectedRemarks = selectedRemarks,
-                            pinnedRemarks = pinnedSet,
-                            pings = drawer.pings,
-                            pingErrors = drawer.pingErrors,
-                            waiting = drawer.waiting,
-                            info = drawer.settings.serverInfo,
-                            tunnelUp = tunnelUp,
-                            onSelect = { profile ->
-                                val targetSub = activeSubId ?: return@HomeDrawerSection
-                                poke()
-                                onSelectProfile(targetSub, profile)
-                            },
-                        )
-                    }
+                    homeDrawerSectionItems(
+                        keyPrefix = "home-pinned",
+                        title = tr("Закреплённые", "Pinned"),
+                        items = pinnedProfiles,
+                        isFirstSection = true,
+                        selectedRemarks = selectedRemarks,
+                        pinnedRemarks = pinnedSet,
+                        pings = drawer.pings,
+                        pingErrors = drawer.pingErrors,
+                        waiting = drawer.waiting,
+                        info = drawer.settings.serverInfo,
+                        tunnelUp = tunnelUp,
+                        onSelect = { profile ->
+                            val targetSub = activeSubId ?: return@homeDrawerSectionItems
+                            poke()
+                            onSelectProfile(targetSub, profile)
+                        },
+                    )
+                    isFirstSection = false
                 }
-                orderedSections.forEachIndexed { idx, section ->
-                    item(key = "home-sec:$idx:${section.title}") {
-                        HomeDrawerSection(
-                            title = section.title.takeIf { it.isNotEmpty() },
-                            items = section.items,
-                            selectedRemarks = selectedRemarks,
-                            pinnedRemarks = pinnedSet,
-                            pings = drawer.pings,
-                            pingErrors = drawer.pingErrors,
-                            waiting = drawer.waiting,
-                            info = drawer.settings.serverInfo,
-                            tunnelUp = tunnelUp,
-                            onSelect = { profile ->
-                                val targetSub = activeSubId ?: return@HomeDrawerSection
-                                poke()
-                                onSelectProfile(targetSub, profile)
-                            },
-                        )
-                    }
+                orderedSections.forEachIndexed { secIdx, section ->
+                    homeDrawerSectionItems(
+                        keyPrefix = "home-sec-$secIdx-${section.title}",
+                        title = section.title.takeIf { it.isNotEmpty() },
+                        items = section.items,
+                        isFirstSection = isFirstSection,
+                        selectedRemarks = selectedRemarks,
+                        pinnedRemarks = pinnedSet,
+                        pings = drawer.pings,
+                        pingErrors = drawer.pingErrors,
+                        waiting = drawer.waiting,
+                        info = drawer.settings.serverInfo,
+                        tunnelUp = tunnelUp,
+                        onSelect = { profile ->
+                            val targetSub = activeSubId ?: return@homeDrawerSectionItems
+                            poke()
+                            onSelectProfile(targetSub, profile)
+                        },
+                    )
+                    isFirstSection = false
                 }
             }
         }
@@ -1362,10 +1488,11 @@ private fun HomeHeaderIconButton(
     }
 }
 
-@Composable
-private fun HomeDrawerSection(
+private fun LazyListScope.homeDrawerSectionItems(
+    keyPrefix: String,
     title: String?,
     items: List<Profile>,
+    isFirstSection: Boolean,
     selectedRemarks: String?,
     pinnedRemarks: Set<String>,
     pings: Map<String, Int>,
@@ -1375,39 +1502,49 @@ private fun HomeDrawerSection(
     tunnelUp: Boolean,
     onSelect: (Profile) -> Unit,
 ) {
-    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        if (title != null) {
+    if (title != null) {
+        item(key = "$keyPrefix-hdr", contentType = "section_header") {
             Text(
                 text = "$title · ${items.size}",
                 style = MaterialTheme.typography.labelMedium,
                 color = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.padding(start = 6.dp, top = 2.dp, bottom = 2.dp),
+                modifier = Modifier.padding(
+                    start = 6.dp,
+                    top = if (isFirstSection) 2.dp else 10.dp,
+                    bottom = 4.dp,
+                ),
             )
         }
-        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            items.forEachIndexed { idx, profile ->
-                val isFirst = idx == 0
-                val isLast = idx == items.lastIndex
-                val rowShape = RoundedCornerShape(
-                    topStart = if (isFirst) 18.dp else 6.dp,
-                    topEnd = if (isFirst) 18.dp else 6.dp,
-                    bottomStart = if (isLast) 18.dp else 6.dp,
-                    bottomEnd = if (isLast) 18.dp else 6.dp,
-                )
-                HomeDrawerServerRow(
-                    profile = profile,
-                    ping = pings[profile.remarks],
-                    error = pingErrors[profile.remarks],
-                    waiting = waiting(profile.remarks),
-                    selected = profile.remarks == selectedRemarks,
-                    pinned = profile.remarks in pinnedRemarks,
-                    tunnelUp = tunnelUp,
-                    info = info,
-                    shape = rowShape,
-                    onClick = { onSelect(profile) },
-                )
-            }
+    } else if (!isFirstSection) {
+        item(key = "$keyPrefix-spacer", contentType = "section_spacer") {
+            Spacer(Modifier.height(8.dp))
         }
+    }
+    itemsIndexed(
+        items = items,
+        key = { idx, profile -> "$keyPrefix:${profile.remarks}:$idx" },
+        contentType = { _, _ -> "server_row" },
+    ) { idx, profile ->
+        val isFirst = idx == 0
+        val isLast = idx == items.lastIndex
+        val rowShape = RoundedCornerShape(
+            topStart = if (isFirst) 18.dp else 6.dp,
+            topEnd = if (isFirst) 18.dp else 6.dp,
+            bottomStart = if (isLast) 18.dp else 6.dp,
+            bottomEnd = if (isLast) 18.dp else 6.dp,
+        )
+        HomeDrawerServerRow(
+            profile = profile,
+            ping = pings[profile.remarks],
+            error = pingErrors[profile.remarks],
+            waiting = waiting(profile.remarks),
+            selected = profile.remarks == selectedRemarks,
+            pinned = profile.remarks in pinnedRemarks,
+            tunnelUp = tunnelUp,
+            info = info,
+            shape = rowShape,
+            onClick = { onSelect(profile) },
+        )
     }
 }
 
