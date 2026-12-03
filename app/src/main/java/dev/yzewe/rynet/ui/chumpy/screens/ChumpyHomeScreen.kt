@@ -80,6 +80,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.BiasAlignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithContent
@@ -525,8 +526,8 @@ fun ChumpyHomeScreen(
                             modifier = Modifier
                                 .weight(1f)
                                 .fillMaxWidth()
-                                .padding(top = statusBarTop + 8.dp),
-                            contentAlignment = Alignment.Center,
+                                .padding(top = statusBarTop + 16.dp, bottom = 18.dp),
+                            contentAlignment = BiasAlignment(0f, 0.42f),
                         ) {
                             HomeConnectButton(
                                 style = buttonStyle,

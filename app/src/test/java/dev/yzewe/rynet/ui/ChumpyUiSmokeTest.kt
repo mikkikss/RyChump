@@ -3,9 +3,12 @@ package dev.yzewe.rynet.ui
 import android.content.Context
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Button
+import androidx.compose.material3.Text
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
@@ -30,6 +33,7 @@ import dev.yzewe.rynet.data.ThemeMode
 import dev.yzewe.rynet.data.VpnState
 import dev.yzewe.rynet.data.caption
 import dev.yzewe.rynet.ui.chumpy.components.ConnectEffectContainer
+import dev.yzewe.rynet.ui.chumpy.components.LocalConnectEffectTrigger
 import dev.yzewe.rynet.ui.chumpy.components.PrideFlag
 import dev.yzewe.rynet.ui.chumpy.components.countryFlagEmoji
 import dev.yzewe.rynet.ui.chumpy.components.splitLeadingEmoji
@@ -882,20 +886,20 @@ class ChumpyUiSmokeTest {
         val ctx = ApplicationProvider.getApplicationContext<Context>()
         ChumpyUiStore.update(ctx) {
             it.copy(
-                connectButtonStyle = ConnectButtonStyle.LIQUID_ORB,
+                connectButtonStyle = ConnectButtonStyle.QUANTUM_CORE,
                 connectAnimationStyle = ConnectAnimationStyle.EXPLOSION,
             )
         }
         val persisted = ChumpyUiStore.current(ctx)
-        assertEquals(ConnectButtonStyle.LIQUID_ORB, persisted.connectButtonStyle)
+        assertEquals(ConnectButtonStyle.QUANTUM_CORE, persisted.connectButtonStyle)
         assertEquals(ConnectAnimationStyle.EXPLOSION, persisted.connectAnimationStyle)
 
         verifyHomeButtonAndAnimation(ConnectButtonStyle.COOKIE_FLOWER, ConnectAnimationStyle.EXPLOSION)
     }
 
     @Test
-    fun connectButtonLiquidOrbAndRippleAnimationWork() {
-        verifyHomeButtonAndAnimation(ConnectButtonStyle.LIQUID_ORB, ConnectAnimationStyle.RIPPLE_RINGS)
+    fun connectButtonQuantumCoreAndRippleAnimationWork() {
+        verifyHomeButtonAndAnimation(ConnectButtonStyle.QUANTUM_CORE, ConnectAnimationStyle.RIPPLE_RINGS)
     }
 
     @Test
@@ -962,5 +966,41 @@ class ChumpyUiSmokeTest {
         rule.onNodeWithTag("home_connect_button").assertIsDisplayed().performClick()
         rule.mainClock.advanceTimeBy(300)
         assertEquals(1, toggles)
+    }
+
+    @Test
+    fun connectEffectContainerRespectsDynamicStyleChangesAndNone() {
+        var style by mutableStateOf(ConnectAnimationStyle.LIQUID_WAVE)
+        var triggeredCount = 0
+        rule.mainClock.autoAdvance = false
+        rule.setContent {
+            ChumpyTheme(ChumpyUiSettings(themeMode = ThemeMode.Dark)) {
+                ConnectEffectContainer(
+                    style = style,
+                    onTriggered = { triggeredCount++ },
+                ) {
+                    val trigger = LocalConnectEffectTrigger.current
+                    Button(onClick = { trigger?.invoke(Offset.Unspecified) }) {
+                        Text("TriggerEffect")
+                    }
+                }
+            }
+        }
+        rule.mainClock.advanceTimeBy(200)
+        rule.onNodeWithText("TriggerEffect").performClick()
+        rule.mainClock.advanceTimeBy(1700)
+        assertEquals(1, triggeredCount)
+
+        rule.runOnUiThread { style = ConnectAnimationStyle.EXPLOSION }
+        rule.mainClock.advanceTimeBy(200)
+        rule.onNodeWithText("TriggerEffect").performClick()
+        rule.mainClock.advanceTimeBy(1400)
+        assertEquals(2, triggeredCount)
+
+        rule.runOnUiThread { style = ConnectAnimationStyle.NONE }
+        rule.mainClock.advanceTimeBy(200)
+        rule.onNodeWithText("TriggerEffect").performClick()
+        rule.mainClock.advanceTimeBy(500)
+        assertEquals(2, triggeredCount)
     }
 }

@@ -18,7 +18,6 @@ import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
@@ -26,11 +25,13 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
@@ -49,10 +50,10 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
@@ -102,22 +103,22 @@ uniform float maxRadius;
 half4 main(float2 fragCoord) {
     float2 delta = fragCoord - origin;
     float dist = length(delta);
-    float eased = 1.0 - pow(1.0 - clamp(progress, 0.0, 1.0), 2.4);
+    float eased = 1.0 - pow(1.0 - clamp(progress, 0.0, 1.0), 1.65);
     float radius = eased * maxRadius;
-    float thickness = max(resolution.x, resolution.y) * 0.115;
+    float thickness = max(resolution.x, resolution.y) * 0.145;
     float diff = dist - radius;
     float band = exp(-(diff * diff) / (2.0 * thickness * thickness));
-    float envelope = smoothstep(0.0, 0.08, progress) * (1.0 - smoothstep(0.58, 1.0, progress));
+    float envelope = smoothstep(0.0, 0.14, progress) * (1.0 - smoothstep(0.45, 1.0, progress));
     float2 dir = dist > 0.001 ? (delta / dist) : float2(0.0, 0.0);
     float wave = sin((diff / thickness) * 3.14159) * band * envelope;
-    float strength = min(resolution.x, resolution.y) * 0.062;
+    float strength = min(resolution.x, resolution.y) * 0.032;
     float2 displaced = fragCoord - dir * (wave * strength);
-    float chroma = wave * 4.5;
+    float chroma = wave * 2.2;
     half4 rSample = content.eval(displaced + dir * chroma);
     half4 gSample = content.eval(displaced);
     half4 bSample = content.eval(displaced - dir * chroma);
     half4 col = half4(rSample.r, gSample.g, bSample.b, gSample.a);
-    float sheen = max(0.0, band * envelope) * 0.14;
+    float sheen = max(0.0, band * envelope) * 0.09;
     col.rgb += half3(sheen);
     return col;
 }
@@ -194,36 +195,51 @@ fun ConnectEffectContainer(
         }
     }
 
-    fun trigger(rootOrigin: Offset) {
-        if (style == ConnectAnimationStyle.NONE) return
-        activeStyle = style
-        val resolved = if (rootOrigin == Offset.Unspecified) {
-            Offset(
-                x = containerSize.width * externalOriginFraction.x,
-                y = containerSize.height * externalOriginFraction.y,
-            )
-        } else {
-            rootOrigin - containerPosInRoot
+    val currentStyle by rememberUpdatedState(style)
+    val currentOnTriggered by rememberUpdatedState(onTriggered)
+    val currentOriginFraction by rememberUpdatedState(externalOriginFraction)
+
+    val triggerEffect: (Offset) -> Unit = remember {
+        { rootOrigin ->
+            val target = currentStyle
+            if (target != ConnectAnimationStyle.NONE) {
+                activeStyle = target
+                val resolved = if (rootOrigin == Offset.Unspecified) {
+                    Offset(
+                        x = containerSize.width * currentOriginFraction.x,
+                        y = containerSize.height * currentOriginFraction.y,
+                    )
+                } else {
+                    rootOrigin - containerPosInRoot
+                }
+                originPx = resolved
+                effectEpoch++
+                currentOnTriggered?.invoke()
+            }
         }
-        originPx = resolved
-        effectEpoch++
-        onTriggered?.invoke()
+    }
+
+    LaunchedEffect(style) {
+        if (style == ConnectAnimationStyle.NONE) {
+            activeStyle = ConnectAnimationStyle.NONE
+            progress.snapTo(1f)
+        }
     }
 
     LaunchedEffect(externalTriggerKey) {
         if (externalTriggerKey > 0) {
-            trigger(Offset.Unspecified)
+            triggerEffect(Offset.Unspecified)
         }
     }
 
     LaunchedEffect(effectEpoch) {
         if (effectEpoch == 0) return@LaunchedEffect
         val durationMs = when (activeStyle) {
-            ConnectAnimationStyle.LIQUID_WAVE -> 950
-            ConnectAnimationStyle.EXPLOSION -> 950
-            ConnectAnimationStyle.RIPPLE_RINGS -> 1050
-            ConnectAnimationStyle.AURORA_SWEEP -> 1050
-            ConnectAnimationStyle.STARBURST -> 900
+            ConnectAnimationStyle.LIQUID_WAVE -> 1550
+            ConnectAnimationStyle.EXPLOSION -> 1250
+            ConnectAnimationStyle.RIPPLE_RINGS -> 1400
+            ConnectAnimationStyle.AURORA_SWEEP -> 1450
+            ConnectAnimationStyle.STARBURST -> 1200
             ConnectAnimationStyle.NONE -> 0
         }
         if (durationMs <= 0) {
@@ -244,7 +260,7 @@ fun ConnectEffectContainer(
         listOf(colors.primary, colors.tertiary, colors.secondary, Color.White)
     }
 
-    CompositionLocalProvider(LocalConnectEffectTrigger provides ::trigger) {
+    CompositionLocalProvider(LocalConnectEffectTrigger provides triggerEffect) {
         Box(
             modifier = modifier
                 .onGloballyPositioned { coords ->
@@ -348,15 +364,16 @@ private fun DrawScope.drawLiquidCrestOverlay(
     palette: List<Color>,
 ) {
     val maxR = hypot(size.width, size.height) * 1.15f
-    val eased = 1f - (1f - progress).pow(2.4f)
+    val eased = 1f - (1f - progress).pow(1.65f)
     val radius = eased * maxR
-    val alphaEnv = (1f - progress).coerceIn(0f, 1f)
+    val fadeIn = (progress / 0.14f).coerceIn(0f, 1f)
+    val alphaEnv = fadeIn * (1f - progress).coerceIn(0f, 1f)
     if (radius <= 2f || alphaEnv <= 0.01f) return
 
     val primary = palette[0]
     val tertiary = palette[1]
-    val leadAlpha = if (hasShader) 0.22f * alphaEnv else 0.52f * alphaEnv
-    val trailAlpha = if (hasShader) 0.10f * alphaEnv else 0.26f * alphaEnv
+    val leadAlpha = if (hasShader) 0.15f * alphaEnv else 0.38f * alphaEnv
+    val trailAlpha = if (hasShader) 0.07f * alphaEnv else 0.18f * alphaEnv
 
     drawCircle(
         brush = Brush.radialGradient(
@@ -628,7 +645,7 @@ fun HomeConnectButton(
             onClick = ::handleTap,
             modifier = modifier.then(trackCenter).testTag("home_connect_button"),
         )
-        ConnectButtonStyle.LIQUID_ORB -> ConnectLiquidOrbButton(
+        ConnectButtonStyle.QUANTUM_CORE -> ConnectQuantumCoreButton(
             status = status,
             blocked = blocked,
             statusLabel = statusLabel,
@@ -766,7 +783,7 @@ private fun ConnectCookieFlowerButton(
     val interactionSource = remember { MutableInteractionSource() }
     val pressed by interactionSource.collectIsPressedAsState()
     var taps by remember { mutableIntStateOf(0) }
-    val heroSize = if (isSmallScreen()) 154.dp else 188.dp
+    val heroSize = if (isSmallScreen()) 192.dp else 224.dp
 
     val morphProgress by animateFloatAsState(
         targetValue = if (active) 1f else 0.16f,
@@ -835,7 +852,8 @@ private fun ConnectCookieFlowerButton(
         color = Color.Transparent,
         interactionSource = interactionSource,
         modifier = modifier
-            .size(heroSize)
+            .sizeIn(maxWidth = heroSize, maxHeight = heroSize)
+            .aspectRatio(1f, matchHeightConstraintsFirst = true)
             .semantics { contentDescription = statusLabel },
     ) {
         Box(
@@ -911,14 +929,14 @@ private fun ConnectCookieFlowerButton(
                 painter = painterResource(R.drawable.chumpy_ic_power),
                 contentDescription = null,
                 tint = iconTint,
-                modifier = Modifier.size(40.dp),
+                modifier = Modifier.size(46.dp),
             )
         }
     }
 }
 
 @Composable
-private fun ConnectLiquidOrbButton(
+private fun ConnectQuantumCoreButton(
     status: Status,
     blocked: Boolean,
     statusLabel: String,
@@ -929,55 +947,65 @@ private fun ConnectLiquidOrbButton(
     val motion = MaterialTheme.motionScheme
     val up = status == Status.On || blocked
     val connecting = status == Status.Connecting
+    val active = up || connecting
     val interactionSource = remember { MutableInteractionSource() }
     val pressed by interactionSource.collectIsPressedAsState()
     var taps by remember { mutableIntStateOf(0) }
-    val orbSize = if (isSmallScreen()) 154.dp else 188.dp
+    val orbSize = if (isSmallScreen()) 192.dp else 224.dp
+    val coreSize = if (isSmallScreen()) 78.dp else 88.dp
 
-    val level by animateFloatAsState(
-        targetValue = when {
-            up -> 0.78f
-            connecting -> 0.56f
-            else -> 0.28f
-        },
-        animationSpec = motion.defaultSpatialSpec(),
-        label = "liquid orb level",
-    )
     val baseBg by animateColorAsState(
-        targetValue = (if (up) colors.surfaceContainerHigh else colors.surfaceContainer).withSurfaceOpacity(),
+        targetValue = (if (up) colors.surfaceContainerHighest else colors.surfaceContainerHigh).withSurfaceOpacity(),
         animationSpec = motion.defaultEffectsSpec(),
-        label = "liquid orb base",
+        label = "quantum orb bg",
     )
-    val waveColorBack by animateColorAsState(
-        targetValue = (if (up) colors.tertiary else colors.secondaryContainer).copy(alpha = if (up) 0.52f else 0.7f),
+    val coreDiscColor by animateColorAsState(
+        targetValue = when {
+            up -> colors.primary
+            connecting -> colors.primaryContainer
+            else -> colors.secondaryContainer
+        }.withSurfaceOpacity(),
         animationSpec = motion.defaultEffectsSpec(),
-        label = "liquid wave back",
-    )
-    val waveColorMid by animateColorAsState(
-        targetValue = (if (up) colors.primary else colors.secondary).copy(alpha = if (up) 0.72f else 0.45f),
-        animationSpec = motion.defaultEffectsSpec(),
-        label = "liquid wave mid",
-    )
-    val waveColorFront by animateColorAsState(
-        targetValue = if (up) colors.primary else colors.secondaryContainer,
-        animationSpec = motion.defaultEffectsSpec(),
-        label = "liquid wave front",
+        label = "quantum core disc",
     )
     val iconTint by animateColorAsState(
-        targetValue = if (up) colors.onPrimary else colors.onSurface,
+        targetValue = when {
+            up -> colors.onPrimary
+            connecting -> colors.onPrimaryContainer
+            else -> colors.onSecondaryContainer
+        },
         animationSpec = motion.defaultEffectsSpec(),
-        label = "liquid icon tint",
+        label = "quantum icon tint",
+    )
+    val energyStrength by animateFloatAsState(
+        targetValue = when {
+            up -> 1f
+            connecting -> 0.72f
+            else -> 0.25f
+        },
+        animationSpec = motion.defaultSpatialSpec(),
+        label = "quantum energy strength",
     )
 
     val onStage = LocalPageOnStage.current
-    val inf = if (onStage) rememberInfiniteTransition(label = "liquid orb waves") else null
-    val phase = inf?.animateFloat(
+    val animateOrbits by remember(onStage, active) { derivedStateOf { onStage && active } }
+    val inf = if (animateOrbits) rememberInfiniteTransition(label = "quantum core orbits") else null
+    val orbitSpin = inf?.animateFloat(
+        initialValue = 0f,
+        targetValue = 360f,
+        animationSpec = infiniteRepeatable(tween(if (connecting) 6500 else 18000, easing = LinearEasing)),
+        label = "quantum orbit spin",
+    )
+    val cometPhase = inf?.animateFloat(
         initialValue = 0f,
         targetValue = (2.0 * PI).toFloat(),
-        animationSpec = infiniteRepeatable(tween(if (connecting) 1500 else 3200, easing = LinearEasing)),
-        label = "liquid phase",
+        animationSpec = infiniteRepeatable(tween(if (connecting) 1600 else 3400, easing = LinearEasing)),
+        label = "quantum comet phase",
     )
-    val wavePath = remember { Path() }
+
+    val orbitPalette = remember(colors.primary, colors.tertiary, colors.secondary) {
+        listOf(colors.primary, colors.tertiary, colors.secondary)
+    }
 
     Surface(
         onClick = {
@@ -988,10 +1016,11 @@ private fun ConnectLiquidOrbButton(
         color = baseBg,
         interactionSource = interactionSource,
         modifier = modifier
-            .size(orbSize)
+            .sizeIn(maxWidth = orbSize, maxHeight = orbSize)
+            .aspectRatio(1f, matchHeightConstraintsFirst = true)
             .border(
-                width = if (up) 2.5.dp else 1.5.dp,
-                color = if (up) colors.primary.copy(alpha = 0.65f) else colors.outlineVariant.copy(alpha = 0.55f),
+                width = if (up) 2.dp else 1.dp,
+                color = if (up) colors.primary.copy(alpha = 0.55f) else colors.outlineVariant.copy(alpha = 0.45f),
                 shape = CircleShape,
             )
             .semantics { contentDescription = statusLabel },
@@ -1003,53 +1032,79 @@ private fun ConnectLiquidOrbButton(
                 .pressBounce(pressed, taps),
         ) {
             Canvas(Modifier.fillMaxSize()) {
-                val ph = phase?.value ?: 0f
-                val baseY = size.height * (1f - level)
-                val amp = (if (up || connecting) 9.dp else 5.dp).toPx()
+                val minDim = size.minDimension
+                val rx = minDim * 0.405f
+                val ry = minDim * 0.175f
+                val globalRot = orbitSpin?.value ?: 0f
+                val phase = cometPhase?.value ?: 0.5f
 
-                fun drawWaveLayer(shift: Float, freq: Float, verticalOffset: Float, layerAmp: Float, color: Color) {
-                    wavePath.rewind()
-                    wavePath.moveTo(0f, size.height)
-                    val steps = 36
-                    for (i in 0..steps) {
-                        val x = (i / steps.toFloat()) * size.width
-                        val nx = i / steps.toFloat()
-                        val y = baseY + verticalOffset + layerAmp * sin(nx * freq * PI.toFloat() + ph * shift)
-                        wavePath.lineTo(x, y)
-                    }
-                    wavePath.lineTo(size.width, size.height)
-                    wavePath.close()
-                    drawPath(wavePath, color)
-                }
-
-                drawWaveLayer(shift = -1f, freq = 2.4f, verticalOffset = (-5).dp.toPx(), layerAmp = amp * 0.85f, color = waveColorBack)
-                drawWaveLayer(shift = 1f, freq = 3.0f, verticalOffset = 0f, layerAmp = amp, color = waveColorMid)
-                drawWaveLayer(shift = 2f, freq = 2.1f, verticalOffset = 6.dp.toPx(), layerAmp = amp * 0.9f, color = waveColorFront)
-
-                if (up) {
-                    // Soft inner crest sheen
-                    drawCircle(
-                        brush = Brush.verticalGradient(
-                            colors = listOf(Color.White.copy(alpha = 0.24f), Color.Transparent),
-                            startY = 0f,
-                            endY = size.height * 0.42f,
+                // Outer radial core aura
+                drawCircle(
+                    brush = Brush.radialGradient(
+                        colors = listOf(
+                            colors.primary.copy(alpha = 0.34f * energyStrength),
+                            colors.tertiary.copy(alpha = 0.16f * energyStrength),
+                            Color.Transparent,
                         ),
-                        radius = size.minDimension / 2f,
-                    )
+                        center = center,
+                        radius = minDim * 0.49f,
+                    ),
+                    radius = minDim * 0.49f,
+                )
+
+                val tilts = floatArrayOf(0f, 60f, 120f)
+                val speeds = floatArrayOf(1f, -1.2f, 1.35f)
+                val ringWidth = (if (active) 2.2.dp else 1.5.dp).toPx()
+
+                for (i in tilts.indices) {
+                    val col = orbitPalette[i]
+                    val tiltDeg = tilts[i] + globalRot * (if (i % 2 == 0) 0.55f else -0.4f)
+                    val topLeft = Offset(center.x - rx, center.y - ry)
+                    val ovalSize = Size(rx * 2f, ry * 2f)
+
+                    withTransform({ rotate(degrees = tiltDeg, pivot = center) }) {
+                        drawOval(
+                            color = col.copy(alpha = (if (active) 0.52f else 0.28f)),
+                            topLeft = topLeft,
+                            size = ovalSize,
+                            style = Stroke(width = ringWidth),
+                        )
+
+                        if (active) {
+                            val headAngle = phase * speeds[i] + i * 2.094f
+                            for (t in 5 downTo 0) {
+                                val angle = headAngle - t * 0.15f * speeds[i]
+                                val px = center.x + rx * cos(angle)
+                                val py = center.y + ry * sin(angle)
+                                val decay = (6 - t) / 6f
+                                drawCircle(
+                                    color = (if (t == 0) Color.White else col).copy(alpha = decay * decay * 0.92f),
+                                    radius = (if (t == 0) 4.2.dp else (3.0f * decay).dp).toPx(),
+                                    center = Offset(px, py),
+                                )
+                            }
+                        }
+                    }
                 }
             }
 
             Surface(
                 shape = CircleShape,
-                color = if (up) colors.primary.copy(alpha = 0.35f) else colors.surfaceContainerHigh.copy(alpha = 0.82f),
-                modifier = Modifier.size(68.dp),
+                color = coreDiscColor,
+                contentColor = iconTint,
+                modifier = Modifier
+                    .size(coreSize)
+                    .border(
+                        width = 1.5.dp,
+                        color = if (up) Color.White.copy(alpha = 0.28f) else colors.outlineVariant.copy(alpha = 0.4f),
+                        shape = CircleShape,
+                    ),
             ) {
                 Box(contentAlignment = Alignment.Center) {
                     Icon(
                         painter = painterResource(R.drawable.chumpy_ic_power),
                         contentDescription = null,
-                        tint = iconTint,
-                        modifier = Modifier.size(36.dp),
+                        modifier = Modifier.size(42.dp),
                     )
                 }
             }
@@ -1072,7 +1127,7 @@ private fun ConnectPowerRingButton(
     val interactionSource = remember { MutableInteractionSource() }
     val pressed by interactionSource.collectIsPressedAsState()
     var taps by remember { mutableIntStateOf(0) }
-    val orbSize = if (isSmallScreen()) 150.dp else 184.dp
+    val orbSize = if (isSmallScreen()) 188.dp else 220.dp
 
     val discColor by animateColorAsState(
         targetValue = (if (up) colors.primary else colors.secondaryContainer).withSurfaceOpacity(),
@@ -1109,7 +1164,8 @@ private fun ConnectPowerRingButton(
         color = Color.Transparent,
         interactionSource = interactionSource,
         modifier = modifier
-            .size(orbSize)
+            .sizeIn(maxWidth = orbSize, maxHeight = orbSize)
+            .aspectRatio(1f, matchHeightConstraintsFirst = true)
             .semantics { contentDescription = statusLabel },
     ) {
         Box(
@@ -1149,13 +1205,13 @@ private fun ConnectPowerRingButton(
                 shape = CircleShape,
                 color = discColor,
                 contentColor = iconColor,
-                modifier = Modifier.size(if (isSmallScreen()) 96.dp else 116.dp),
+                modifier = Modifier.size(if (isSmallScreen()) 114.dp else 136.dp),
             ) {
                 Box(contentAlignment = Alignment.Center) {
                     Icon(
                         painter = painterResource(R.drawable.chumpy_ic_power),
                         contentDescription = null,
-                        modifier = Modifier.size(42.dp),
+                        modifier = Modifier.size(48.dp),
                     )
                 }
             }
@@ -1207,17 +1263,17 @@ fun ConnectButtonStylePreview(
                     drawPath(p, color = fg.copy(alpha = 0.28f))
                     drawCircle(color = fg, radius = r * 0.56f)
                 }
-                ConnectButtonStyle.LIQUID_ORB -> Canvas(Modifier.size(30.dp)) {
-                    val r = size.minDimension * 0.44f
-                    drawCircle(color = fg, radius = r, style = Stroke(width = 2.dp.toPx()))
-                    drawArc(
-                        color = fg.copy(alpha = 0.72f),
-                        startAngle = 10f,
-                        sweepAngle = 160f,
-                        useCenter = false,
-                        topLeft = Offset(center.x - r * 0.85f, center.y - r * 0.85f),
-                        size = Size(r * 1.7f, r * 1.7f),
-                    )
+                ConnectButtonStyle.QUANTUM_CORE -> Canvas(Modifier.size(32.dp)) {
+                    val rx = size.minDimension * 0.44f
+                    val ry = size.minDimension * 0.19f
+                    val tl = Offset(center.x - rx, center.y - ry)
+                    val os = Size(rx * 2f, ry * 2f)
+                    for (tilt in floatArrayOf(0f, 60f, 120f)) {
+                        withTransform({ rotate(degrees = tilt, pivot = center) }) {
+                            drawOval(color = fg.copy(alpha = 0.72f), topLeft = tl, size = os, style = Stroke(width = 1.4.dp.toPx()))
+                        }
+                    }
+                    drawCircle(color = fg, radius = size.minDimension * 0.19f)
                 }
                 ConnectButtonStyle.POWER_RING -> Canvas(Modifier.size(30.dp)) {
                     val r = size.minDimension * 0.44f

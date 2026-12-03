@@ -18,17 +18,17 @@ enum class GreetingMode { TIME_OF_DAY, CUSTOM, HIDDEN }
 enum class ConnectButtonStyle {
     PILL_WAVE,
     COOKIE_FLOWER,
-    LIQUID_ORB,
+    QUANTUM_CORE,
     POWER_RING,
     TEXT_PILL;
 
     val isHeroCentered: Boolean
-        get() = this == COOKIE_FLOWER || this == LIQUID_ORB || this == POWER_RING
+        get() = this == COOKIE_FLOWER || this == QUANTUM_CORE || this == POWER_RING
 
     fun title(): String = when (this) {
         PILL_WAVE -> tr("Волна в пилюле", "Wavy pill")
         COOKIE_FLOWER -> tr("Цветок M3", "M3 Cookie flower")
-        LIQUID_ORB -> tr("Жидкий шар", "Liquid wave orb")
+        QUANTUM_CORE -> tr("Квантовое ядро", "Quantum core")
         POWER_RING -> tr("Орбита питания", "Power orbit ring")
         TEXT_PILL -> tr("Кнопка с текстом", "Labeled pill")
     }
@@ -36,7 +36,7 @@ enum class ConnectButtonStyle {
     fun summary(): String = when (this) {
         PILL_WAVE -> tr("Классическая нижняя пилюля с живой волной", "Classic bottom pill with live sine wave")
         COOKIE_FLOWER -> tr("Большой многослойный цветок в центре экрана", "Large layered M3 flower in the center")
-        LIQUID_ORB -> tr("Большой шар с переливающимися волнами внутри", "Large circular orb with animated liquid waves")
+        QUANTUM_CORE -> tr("Светящаяся сфера с 3D-орбитами и бегущими искрами", "Glowing energy sphere with 3D plasma orbits & sparks")
         POWER_RING -> tr("Круглое ядро с пульсирующими орбитами", "Circular power core with pulsing rings")
         TEXT_PILL -> tr("Нижняя кнопка с иконкой питания и статусом", "Bottom pill with power icon and status label")
     }
@@ -278,7 +278,14 @@ object ChumpyUiStore {
             showHomeCustomIcon = prefs.getBoolean(KEY_SHOW_HOME_CUSTOM_ICON, false),
             customIconInNotification = prefs.getBoolean(KEY_CUSTOM_ICON_NOTIF, true),
             customIconEpoch = prefs.getInt(KEY_CUSTOM_ICON_EPOCH, 0),
-            connectButtonStyle = enumEntry(prefs.getString(KEY_CONNECT_BUTTON_STYLE, null), ConnectButtonStyle.PILL_WAVE),
+            connectButtonStyle = run {
+                val rawBtnStyle = prefs.getString(KEY_CONNECT_BUTTON_STYLE, null)
+                if (rawBtnStyle == "LIQUID_ORB") {
+                    ConnectButtonStyle.QUANTUM_CORE
+                } else {
+                    enumEntry(rawBtnStyle, ConnectButtonStyle.PILL_WAVE)
+                }
+            },
             connectAnimationStyle = enumEntry(prefs.getString(KEY_CONNECT_ANIMATION_STYLE, null), ConnectAnimationStyle.LIQUID_WAVE),
         )
     }

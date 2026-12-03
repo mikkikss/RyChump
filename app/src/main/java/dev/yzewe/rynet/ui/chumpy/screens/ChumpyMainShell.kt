@@ -77,6 +77,7 @@ import dev.yzewe.rynet.ui.chumpy.components.SystemBarsIconsDark
 import dev.yzewe.rynet.ui.chumpy.components.isWideScreen
 import dev.yzewe.rynet.ui.chumpy.components.recordBehindBar
 import dev.yzewe.rynet.ui.chumpy.data.ChumpyUiStore
+import dev.yzewe.rynet.ui.chumpy.data.ConnectAnimationStyle
 import dev.yzewe.rynet.ui.chumpy.data.CustomIconStore
 import dev.yzewe.rynet.ui.chumpy.data.HomeStyle
 import dev.yzewe.rynet.ui.chumpy.theme.LocalDarkTheme
@@ -220,10 +221,14 @@ fun ChumpyMainShell(
     var externalEffectEpoch by remember { mutableIntStateOf(0) }
     var lastTapTriggerMs by remember { mutableLongStateOf(0L) }
     var prevVpnStatus by remember { mutableStateOf(homeState.vpn.status) }
-    LaunchedEffect(homeState.vpn.status, onHome) {
+    LaunchedEffect(homeState.vpn.status, onHome, uiSettings.connectAnimationStyle) {
         val current = homeState.vpn.status
         if (current == Status.On && (prevVpnStatus == Status.Off || prevVpnStatus == Status.Connecting)) {
-            if (onHome && System.currentTimeMillis() - lastTapTriggerMs > 2_500L) {
+            if (
+                onHome &&
+                uiSettings.connectAnimationStyle != ConnectAnimationStyle.NONE &&
+                System.currentTimeMillis() - lastTapTriggerMs > 2_500L
+            ) {
                 externalEffectEpoch++
             }
         }

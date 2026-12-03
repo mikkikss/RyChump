@@ -1805,6 +1805,7 @@ private fun ConnectAnimationPickerDialog(
     val poke = rememberHapticPoke()
     val shellTrigger = LocalConnectEffectTrigger.current
     var previewTrigger by remember { mutableIntStateOf(0) }
+    var previewStyle by remember(current) { mutableStateOf(current) }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -1824,12 +1825,14 @@ private fun ConnectAnimationPickerDialog(
                         .height(112.dp)
                         .clickable {
                             poke()
-                            previewTrigger++
-                            shellTrigger?.invoke(Offset.Unspecified)
+                            if (previewStyle != ConnectAnimationStyle.NONE) {
+                                previewTrigger++
+                                shellTrigger?.invoke(Offset.Unspecified)
+                            }
                         },
                 ) {
                     ConnectEffectContainer(
-                        style = current,
+                        style = previewStyle,
                         externalTriggerKey = previewTrigger,
                         externalOriginFraction = Offset(0.5f, 0.72f),
                         modifier = Modifier.fillMaxSize(),
@@ -1871,8 +1874,11 @@ private fun ConnectAnimationPickerDialog(
                     Surface(
                         onClick = {
                             poke()
+                            previewStyle = option
                             onSelect(option)
-                            previewTrigger++
+                            if (option != ConnectAnimationStyle.NONE) {
+                                previewTrigger++
+                            }
                         },
                         shape = RoundedCornerShape(16.dp),
                         color = if (chosen) colors.primaryContainer else colors.surfaceContainerHigh,
