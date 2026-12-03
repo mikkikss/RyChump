@@ -263,6 +263,21 @@ fun ChumpyMainShell(
                                 onDismissAlert = onDismissAlert,
                                 onDismissUiError = onDismissUiError,
                                 onOpenWhitelist = onOpenWhitelist,
+                                serversDrawer = HomeServersDrawerState(
+                                    subs = subs,
+                                    shownSubId = shownSubId,
+                                    selection = selection,
+                                    profiles = profiles,
+                                    pings = pings,
+                                    pingErrors = pingErrors,
+                                    pinging = pinging,
+                                    waiting = waiting,
+                                    settings = settings,
+                                    onShowSub = onShowSub,
+                                    onSelectProfile = onSelectProfile,
+                                    onPingSub = onPingSub,
+                                    onStopPing = onStopPing,
+                                ),
                             )
                             HomeStyle.RYNET -> {
                                 val clock = remember { mutableLongStateOf(System.currentTimeMillis()) }

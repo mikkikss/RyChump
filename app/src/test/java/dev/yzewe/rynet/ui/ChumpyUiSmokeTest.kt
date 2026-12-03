@@ -6,7 +6,9 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
 import androidx.test.core.app.ApplicationProvider
 import dev.yzewe.rynet.data.AppIcon
 import dev.yzewe.rynet.data.Group
@@ -40,6 +42,7 @@ import dev.yzewe.rynet.ui.chumpy.screens.ChumpyHomeState
 import dev.yzewe.rynet.ui.chumpy.screens.ChumpyInterfaceScreen
 import dev.yzewe.rynet.ui.chumpy.screens.ChumpyServersScreen
 import dev.yzewe.rynet.ui.chumpy.screens.ChumpyStatsScreen
+import dev.yzewe.rynet.ui.chumpy.screens.HomeServersDrawerState
 import dev.yzewe.rynet.ui.chumpy.theme.ChumpyTheme
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -552,5 +555,85 @@ class ChumpyUiSmokeTest {
         rule.onNodeWithText("Серверы для обхода белых списков").assertExists()
         rule.onNodeWithText("Сервер для цепочки (РФ)").assertExists()
         rule.onNodeWithText("Правила для цепочки").assertExists()
+    }
+
+    @Test
+    fun homeScreenServerCardExpandsInlineServerListAndSelectsServer() {
+        val finland = Profile(
+            remarks = "fi-1",
+            name = "🇫🇮 Финляндия",
+            flag = "🇫🇮",
+            group = Group.Main,
+            kind = "VLESS",
+            supported = true,
+            hosts = listOf("fi.example.com"),
+            server = "fi.example.com",
+        )
+        val germany = Profile(
+            remarks = "de-1",
+            name = "🇩🇪 Германия",
+            flag = "🇩🇪",
+            group = Group.Main,
+            kind = "VLESS",
+            supported = true,
+            hosts = listOf("de.example.com"),
+            server = "de.example.com",
+        )
+        val sub = Sub(
+            id = "sub1",
+            info = SubInfo("https://example.com", "MainSub", 0L, 0L, 0L, 0L, 0L, null),
+        )
+        var selected: Pair<String, Profile>? = null
+        rule.mainClock.autoAdvance = false
+        rule.setContent {
+            ChumpyTheme(ChumpyUiSettings(themeMode = ThemeMode.Dark)) {
+                ChumpyHomeScreen(
+                    state = ChumpyHomeState(
+                        subscriptionName = "MainSub",
+                        sub = sub.info,
+                        vpn = VpnState(Status.Off),
+                        profile = finland,
+                        ping = 42,
+                    ),
+                    onToggle = {},
+                    onOpenServers = {},
+                    onPingCurrent = {},
+                    onOpenStats = {},
+                    onOpenAutoWhy = {},
+                    onOpenChain = {},
+                    onGeoDownload = {},
+                    onDismissAlert = {},
+                    onDismissUiError = {},
+                    serversDrawer = HomeServersDrawerState(
+                        subs = listOf(sub),
+                        shownSubId = "sub1",
+                        selection = Selection("sub1", "fi-1"),
+                        profiles = listOf(finland, germany),
+                        pings = mapOf("fi-1" to 42, "de-1" to 65),
+                        pingErrors = emptyMap(),
+                        pinging = false,
+                        waiting = { false },
+                        settings = Settings(),
+                        onShowSub = {},
+                        onSelectProfile = { sId, p -> selected = sId to p },
+                        onPingSub = { _, _ -> },
+                        onStopPing = {},
+                    ),
+                )
+            }
+        }
+        rule.mainClock.advanceTimeBy(500)
+        rule.onNodeWithTag("home_server_card").assertIsDisplayed()
+        assertEquals(0, rule.onAllNodesWithText("Германия").fetchSemanticsNodes().size)
+
+        rule.onNodeWithText("Финляндия").performClick()
+        rule.mainClock.advanceTimeBy(800)
+
+        rule.onNodeWithText("Германия").assertIsDisplayed()
+        rule.onNodeWithText("Германия").performClick()
+        rule.mainClock.advanceTimeBy(800)
+
+        assertEquals("sub1", selected?.first)
+        assertEquals("de-1", selected?.second?.remarks)
     }
 }
