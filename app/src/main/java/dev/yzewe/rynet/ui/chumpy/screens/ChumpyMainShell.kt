@@ -32,6 +32,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -41,6 +42,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.rememberGraphicsLayer
@@ -63,9 +65,11 @@ import dev.yzewe.rynet.ui.ServerEdit
 import dev.yzewe.rynet.ui.ServerPrefs
 import dev.yzewe.rynet.ui.SettingsPage
 import dev.yzewe.rynet.ui.SubscriptionRulesSheet
+import dev.yzewe.rynet.ui.chumpy.components.ConnectEffectContainer
 import dev.yzewe.rynet.ui.chumpy.components.FloatingBottomBar
 import dev.yzewe.rynet.ui.chumpy.components.FloatingBottomBarReservedHeight
 import dev.yzewe.rynet.ui.chumpy.components.LocalBarReservedHeight
+import dev.yzewe.rynet.ui.chumpy.components.LocalConnectEffectTrigger
 import dev.yzewe.rynet.ui.chumpy.components.MainTab
 import dev.yzewe.rynet.ui.chumpy.components.RefreshRateRequest
 import dev.yzewe.rynet.ui.chumpy.components.SettingsCategory
@@ -213,6 +217,18 @@ fun ChumpyMainShell(
     val barUnderlay = remember { mutableStateOf(false) }
     val frost = uiSettings.navigationBarBlur && !wide
     val behindBar = rememberGraphicsLayer()
+    var externalEffectEpoch by remember { mutableIntStateOf(0) }
+    var lastTapTriggerMs by remember { mutableLongStateOf(0L) }
+    var prevVpnStatus by remember { mutableStateOf(homeState.vpn.status) }
+    LaunchedEffect(homeState.vpn.status, onHome) {
+        val current = homeState.vpn.status
+        if (current == Status.On && (prevVpnStatus == Status.Off || prevVpnStatus == Status.Connecting)) {
+            if (onHome && System.currentTimeMillis() - lastTapTriggerMs > 2_500L) {
+                externalEffectEpoch++
+            }
+        }
+        prevVpnStatus = current
+    }
 
     CompositionLocalProvider(
         LocalSurfaceOpacity provides surfaceOpacity,
@@ -221,49 +237,155 @@ fun ChumpyMainShell(
         LocalBarCanFade provides onHome,
         LocalHasWallpaper provides hasWallpaper,
     ) {
-        Box(Modifier.fillMaxSize()) {
-            Box(Modifier.fillMaxSize().recordBehindBar(behindBar, frost)) {
-                val desaturate = offlineDesaturation(vpnUp)
-                wallpaper?.let { decoded ->
-                    WallpaperBackdrop(
-                        wallpaper = decoded,
-                        scale = { scale },
-                        blur = { blur },
-                        scrim = scrim,
-                        scrimAlpha = { scrimAlpha },
-                        desaturate = { desaturate.value },
-                        offsetX = { uiSettings.wallpaperOffsetX },
-                        offsetY = { uiSettings.wallpaperOffsetY },
-                        modifier = Modifier.fillMaxSize(),
-                    )
-                }
+        ConnectEffectContainer(
+            style = uiSettings.connectAnimationStyle,
+            externalTriggerKey = externalEffectEpoch,
+            externalOriginFraction = Offset(0.5f, 0.8f),
+            onTriggered = { lastTapTriggerMs = System.currentTimeMillis() },
+            modifier = Modifier.fillMaxSize(),
+        ) {
+            Box(Modifier.fillMaxSize()) {
+                Box(Modifier.fillMaxSize().recordBehindBar(behindBar, frost)) {
+                    val desaturate = offlineDesaturation(vpnUp)
+                    wallpaper?.let { decoded ->
+                        WallpaperBackdrop(
+                            wallpaper = decoded,
+                            scale = { scale },
+                            blur = { blur },
+                            scrim = scrim,
+                            scrimAlpha = { scrimAlpha },
+                            desaturate = { desaturate.value },
+                            offsetX = { uiSettings.wallpaperOffsetX },
+                            offsetY = { uiSettings.wallpaperOffsetY },
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                    }
 
-                val currentTarget: ShellTarget = remember(settingsOpen, selectedTab, selectedCategory) {
-                    if (settingsOpen) ShellTarget.Setting(selectedCategory) else ShellTarget.Tab(selectedTab)
-                }
+                    val currentTarget: ShellTarget = remember(settingsOpen, selectedTab, selectedCategory) {
+                        if (settingsOpen) ShellTarget.Setting(selectedCategory) else ShellTarget.Tab(selectedTab)
+                    }
 
-                val renderHome: @Composable () -> Unit = {
-                    CompositionLocalProvider(LocalPageOnStage provides (wide || (!settingsOpen && selectedTab == MainTab.HOME))) {
-                        when (uiSettings.homeStyle) {
-                            HomeStyle.CHUMPY -> ChumpyHomeScreen(
-                                state = homeState,
-                                onToggle = onToggle,
-                                onOpenServers = {
-                                    settingsOpen = false
-                                    selectedTab = MainTab.SERVERS
-                                },
-                                onPingCurrent = onPingCurrent,
-                                onOpenStats = {
-                                    settingsOpen = false
-                                    selectedTab = MainTab.STATS
-                                },
-                                onOpenAutoWhy = onOpenAutoWhy,
-                                onOpenChain = onOpenChain,
-                                onGeoDownload = onGeoDownload,
-                                onDismissAlert = onDismissAlert,
-                                onDismissUiError = onDismissUiError,
-                                onOpenWhitelist = onOpenWhitelist,
-                                serversDrawer = HomeServersDrawerState(
+                    val renderHome: @Composable () -> Unit = {
+                        CompositionLocalProvider(LocalPageOnStage provides (wide || (!settingsOpen && selectedTab == MainTab.HOME))) {
+                            when (uiSettings.homeStyle) {
+                                HomeStyle.CHUMPY -> ChumpyHomeScreen(
+                                    state = homeState,
+                                    onToggle = onToggle,
+                                    onOpenServers = {
+                                        settingsOpen = false
+                                        selectedTab = MainTab.SERVERS
+                                    },
+                                    onPingCurrent = onPingCurrent,
+                                    onOpenStats = {
+                                        settingsOpen = false
+                                        selectedTab = MainTab.STATS
+                                    },
+                                    onOpenAutoWhy = onOpenAutoWhy,
+                                    onOpenChain = onOpenChain,
+                                    onGeoDownload = onGeoDownload,
+                                    onDismissAlert = onDismissAlert,
+                                    onDismissUiError = onDismissUiError,
+                                    onOpenWhitelist = onOpenWhitelist,
+                                    serversDrawer = HomeServersDrawerState(
+                                        subs = subs,
+                                        shownSubId = shownSubId,
+                                        selection = selection,
+                                        profiles = profiles,
+                                        pings = pings,
+                                        pingErrors = pingErrors,
+                                        pinging = pinging,
+                                        waiting = waiting,
+                                        settings = settings,
+                                        onShowSub = onShowSub,
+                                        onSelectProfile = onSelectProfile,
+                                        onPingSub = onPingSub,
+                                        onStopPing = onStopPing,
+                                        pingProgress = pingProgress,
+                                    ),
+                                )
+                                HomeStyle.RYNET -> {
+                                    val clock = remember { mutableLongStateOf(System.currentTimeMillis()) }
+                                    LaunchedEffect(vpnUp) {
+                                        while (true) {
+                                            clock.longValue = System.currentTimeMillis()
+                                            kotlinx.coroutines.delay(if (vpnUp) 1_000L else 15_000L)
+                                        }
+                                    }
+                                    val customBmp = remember(uiSettings.useCustomIcon, uiSettings.customIconEpoch) {
+                                        if (uiSettings.useCustomIcon) CustomIconStore.loadBitmap(context)?.asImageBitmap() else null
+                                    }
+                                    val activeSubIndex = subs.indexOfFirst { it.id == shownSubId }.coerceAtLeast(0)
+                                    val rynetData = HomeData(
+                                        title = homeState.subscriptionName ?: "RyChump",
+                                        sub = homeState.sub,
+                                        vpn = homeState.vpn,
+                                        profile = homeState.profile,
+                                        ping = homeState.ping,
+                                        info = settings.serverInfo,
+                                        alert = homeState.alert,
+                                        geoWarn = homeState.geoWarn,
+                                        geoBusy = homeState.geoBusy,
+                                        exit = if (uiSettings.hideIp) null else homeState.exitIp,
+                                        via = homeState.viaProfile,
+                                        chain = homeState.chainOn,
+                                        chainOn = homeState.chainOn,
+                                        pingWaiting = homeState.pingWaiting,
+                                        subIndex = activeSubIndex,
+                                        subCount = subs.size.coerceAtLeast(1),
+                                        autoOn = homeState.autoOn,
+                                        autoSub = homeState.autoStatus,
+                                        bg = settings.homeBg,
+                                    )
+                                    val rynetTrigger = LocalConnectEffectTrigger.current
+                                    val rynetActions = HomeActions(
+                                        onToggle = {
+                                            if (homeState.vpn.status == Status.Off || homeState.vpn.status == Status.Error) {
+                                                rynetTrigger?.invoke(Offset.Unspecified)
+                                            }
+                                            onToggle()
+                                        },
+                                        onServers = {
+                                            settingsOpen = false
+                                            selectedTab = MainTab.SERVERS
+                                        },
+                                        onSettings = {
+                                            selectedCategory = SettingsCategory.INTERFACE
+                                            settingsOpen = true
+                                        },
+                                        onSpeed = onOpenSpeed,
+                                        onChain = onOpenChain,
+                                        onChainSwitch = { checked ->
+                                            onUpdateSettings(settings.copy(chain = checked))
+                                        },
+                                        onDismissAlert = onDismissAlert,
+                                        onGeoDownload = onGeoDownload,
+                                        onPing = onPingCurrent,
+                                        onAutoSettings = onOpenAutoWhy,
+                                    )
+                                    GrainHomeScreen(
+                                        d = rynetData,
+                                        act = rynetActions,
+                                        clock = clock,
+                                        pane = wide,
+                                        brandTitle = if (uiSettings.showHomeBrand) uiSettings.appBrandTitle.ifBlank { "RyChump" } else "",
+                                        customGreeting = rememberGreetingText(uiSettings),
+                                        customIcon = customBmp,
+                                        bottomBarInset = if (wide) 0.dp else LocalBarReservedHeight.current,
+                                        transparentBg = hasWallpaper,
+                                        statusConnected = uiSettings.statusConnectedText,
+                                        statusDisconnected = uiSettings.statusDisconnectedText,
+                                        statusConnecting = uiSettings.statusConnectingText,
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    val renderTarget: @Composable (ShellTarget) -> Unit = { target ->
+                        when (target) {
+                            is ShellTarget.Tab -> when (target.tab) {
+                                MainTab.HOME -> if (!wide) renderHome()
+                                MainTab.SERVERS -> ChumpyServersScreen(
                                     subs = subs,
                                     shownSubId = shownSubId,
                                     selection = selection,
@@ -271,267 +393,176 @@ fun ChumpyMainShell(
                                     pings = pings,
                                     pingErrors = pingErrors,
                                     pinging = pinging,
+                                    pingProgress = pingProgress,
                                     waiting = waiting,
+                                    refreshingIds = refreshingIds,
+                                    tunnelUp = vpnUp,
                                     settings = settings,
+                                    iconEpoch = iconEpoch,
                                     onShowSub = onShowSub,
+                                    onRefreshSub = onRefreshSub,
+                                    onEditSub = onEditSub,
+                                    onCopyAllServers = onCopyAllServers,
+                                    onRemoveDead = onRemoveDead,
+                                    onDeleteSub = onDeleteSub,
+                                    onOpenSubRules = { sub ->
+                                        sub.info.routing?.let { SubscriptionRules.parse(it) }?.let { subRulesPreview = it }
+                                    },
+                                    onAddInput = onAddInput,
                                     onSelectProfile = onSelectProfile,
                                     onPingSub = onPingSub,
+                                    onPingOne = onPingOne,
                                     onStopPing = onStopPing,
-                                ),
-                            )
-                            HomeStyle.RYNET -> {
-                                val clock = remember { mutableLongStateOf(System.currentTimeMillis()) }
-                                LaunchedEffect(vpnUp) {
-                                    while (true) {
-                                        clock.longValue = System.currentTimeMillis()
-                                        kotlinx.coroutines.delay(if (vpnUp) 1_000L else 15_000L)
-                                    }
-                                }
-                                val customBmp = remember(uiSettings.useCustomIcon, uiSettings.customIconEpoch) {
-                                    if (uiSettings.useCustomIcon) CustomIconStore.loadBitmap(context)?.asImageBitmap() else null
-                                }
-                                val activeSubIndex = subs.indexOfFirst { it.id == shownSubId }.coerceAtLeast(0)
-                                val rynetData = HomeData(
-                                    title = homeState.subscriptionName ?: "RyChump",
-                                    sub = homeState.sub,
-                                    vpn = homeState.vpn,
-                                    profile = homeState.profile,
-                                    ping = homeState.ping,
-                                    info = settings.serverInfo,
-                                    alert = homeState.alert,
-                                    geoWarn = homeState.geoWarn,
-                                    geoBusy = homeState.geoBusy,
-                                    exit = if (uiSettings.hideIp) null else homeState.exitIp,
-                                    via = homeState.viaProfile,
-                                    chain = homeState.chainOn,
-                                    chainOn = homeState.chainOn,
-                                    pingWaiting = homeState.pingWaiting,
-                                    subIndex = activeSubIndex,
-                                    subCount = subs.size.coerceAtLeast(1),
-                                    autoOn = homeState.autoOn,
-                                    autoSub = homeState.autoStatus,
-                                    bg = settings.homeBg,
+                                    onSpeedTest = onSpeedTest,
+                                    onTogglePin = onTogglePin,
+                                    onSetChainEntry = onSetChainEntry,
+                                    onOpenAutoWhy = onOpenAutoWhy,
+                                    onToggleAuto = onToggleAuto,
+                                    onUpdateSettings = onUpdateSettings,
+                                    onDisconnect = onDisconnect,
+                                    serverPrefs = serverPrefs,
+                                    localEdit = localEdit,
                                 )
-                                val rynetActions = HomeActions(
-                                    onToggle = onToggle,
-                                    onServers = {
-                                        settingsOpen = false
-                                        selectedTab = MainTab.SERVERS
+                                MainTab.STATS -> ChumpyStatsScreen(
+                                    tunnelUp = vpnUp,
+                                    intervalSec = uiSettings.statsIntervalSec,
+                                    onCycleInterval = {
+                                        val next = when (uiSettings.statsIntervalSec) {
+                                            1 -> 2
+                                            2 -> 5
+                                            else -> 1
+                                        }
+                                        ChumpyUiStore.update(context) { it.copy(statsIntervalSec = next) }
                                     },
-                                    onSettings = {
-                                        selectedCategory = SettingsCategory.INTERFACE
-                                        settingsOpen = true
-                                    },
-                                    onSpeed = onOpenSpeed,
-                                    onChain = onOpenChain,
-                                    onChainSwitch = { checked ->
-                                        onUpdateSettings(settings.copy(chain = checked))
-                                    },
-                                    onDismissAlert = onDismissAlert,
-                                    onGeoDownload = onGeoDownload,
-                                    onPing = onPingCurrent,
-                                    onAutoSettings = onOpenAutoWhy,
+                                    onOpenSpeed = onOpenSpeed,
+                                    onOpenDiag = onOpenDiag,
                                 )
-                                GrainHomeScreen(
-                                    d = rynetData,
-                                    act = rynetActions,
-                                    clock = clock,
-                                    pane = wide,
-                                    brandTitle = if (uiSettings.showHomeBrand) uiSettings.appBrandTitle.ifBlank { "RyChump" } else "",
-                                    customGreeting = rememberGreetingText(uiSettings),
-                                    customIcon = customBmp,
-                                    bottomBarInset = if (wide) 0.dp else LocalBarReservedHeight.current,
-                                    transparentBg = hasWallpaper,
-                                    statusConnected = uiSettings.statusConnectedText,
-                                    statusDisconnected = uiSettings.statusDisconnectedText,
-                                    statusConnecting = uiSettings.statusConnectingText,
+                            }
+                            is ShellTarget.Setting -> when (target.category) {
+                                SettingsCategory.INTERFACE -> ChumpyInterfaceScreen(
+                                    uiSettings = uiSettings,
+                                    settings = settings,
+                                    onUiChange = { transform -> ChumpyUiStore.update(context, transform) },
+                                    onUpdateSettings = onUpdateSettings,
+                                    onOpenWallpapers = onOpenWallpapers,
+                                )
+                                SettingsCategory.CONNECTION -> ChumpyConnectionScreen(
+                                    settings = settings,
+                                    chainEntryProfile = chainEntryProfile,
+                                    onChange = onUpdateSettings,
+                                    onOpenRules = onOpenRules,
+                                    onPickChainEntry = onOpenChain,
+                                    onOpenPage = onOpenSettingsPage,
+                                    wlState = wlState,
+                                )
+                                SettingsCategory.ABOUT -> ChumpyAboutScreen(
+                                    vpnStatus = homeState.vpn.status,
+                                    onOpenDiag = onOpenDiag,
+                                    onOpenBackup = { onOpenSettingsPage(SettingsPage.App) },
                                 )
                             }
                         }
                     }
-                }
 
-                val renderTarget: @Composable (ShellTarget) -> Unit = { target ->
-                    when (target) {
-                        is ShellTarget.Tab -> when (target.tab) {
-                            MainTab.HOME -> if (!wide) renderHome()
-                            MainTab.SERVERS -> ChumpyServersScreen(
-                                subs = subs,
-                                shownSubId = shownSubId,
-                                selection = selection,
-                                profiles = profiles,
-                                pings = pings,
-                                pingErrors = pingErrors,
-                                pinging = pinging,
-                                pingProgress = pingProgress,
-                                waiting = waiting,
-                                refreshingIds = refreshingIds,
-                                tunnelUp = vpnUp,
-                                settings = settings,
-                                iconEpoch = iconEpoch,
-                                onShowSub = onShowSub,
-                                onRefreshSub = onRefreshSub,
-                                onEditSub = onEditSub,
-                                onCopyAllServers = onCopyAllServers,
-                                onRemoveDead = onRemoveDead,
-                                onDeleteSub = onDeleteSub,
-                                onOpenSubRules = { sub ->
-                                    sub.info.routing?.let { SubscriptionRules.parse(it) }?.let { subRulesPreview = it }
-                                },
-                                onAddInput = onAddInput,
-                                onSelectProfile = onSelectProfile,
-                                onPingSub = onPingSub,
-                                onPingOne = onPingOne,
-                                onStopPing = onStopPing,
-                                onSpeedTest = onSpeedTest,
-                                onTogglePin = onTogglePin,
-                                onSetChainEntry = onSetChainEntry,
-                                onOpenAutoWhy = onOpenAutoWhy,
-                                onToggleAuto = onToggleAuto,
-                                onUpdateSettings = onUpdateSettings,
-                                onDisconnect = onDisconnect,
-                                serverPrefs = serverPrefs,
-                                localEdit = localEdit,
-                            )
-                            MainTab.STATS -> ChumpyStatsScreen(
-                                tunnelUp = vpnUp,
-                                intervalSec = uiSettings.statsIntervalSec,
-                                onCycleInterval = {
-                                    val next = when (uiSettings.statsIntervalSec) {
-                                        1 -> 2
-                                        2 -> 5
-                                        else -> 1
-                                    }
-                                    ChumpyUiStore.update(context) { it.copy(statsIntervalSec = next) }
-                                },
-                                onOpenSpeed = onOpenSpeed,
-                                onOpenDiag = onOpenDiag,
-                            )
+                    if (wide) {
+                        Row(
+                            Modifier
+                                .fillMaxSize()
+                                .windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal)),
+                        ) {
+                            Box(Modifier.weight(1f).fillMaxHeight()) {
+                                CompositionLocalProvider(LocalBarReservedHeight provides FloatingBottomBarReservedHeight) {
+                                    renderHome()
+                                }
+                            }
+                            Box(Modifier.weight(1f).fillMaxHeight()) {
+                                CompositionLocalProvider(
+                                    LocalBarReservedHeight provides 0.dp,
+                                    LocalBarCoverage provides remember { mutableStateOf(false) },
+                                    LocalBarUnderlay provides remember { mutableStateOf(false) },
+                                ) {
+                                    ShellPager(
+                                        target = currentTarget,
+                                        simpleTransitions = uiSettings.simpleTransitions,
+                                        content = renderTarget,
+                                    )
+                                }
+                            }
                         }
-                        is ShellTarget.Setting -> when (target.category) {
-                            SettingsCategory.INTERFACE -> ChumpyInterfaceScreen(
-                                uiSettings = uiSettings,
-                                settings = settings,
-                                onUiChange = { transform -> ChumpyUiStore.update(context, transform) },
-                                onUpdateSettings = onUpdateSettings,
-                                onOpenWallpapers = onOpenWallpapers,
-                            )
-                            SettingsCategory.CONNECTION -> ChumpyConnectionScreen(
-                                settings = settings,
-                                chainEntryProfile = chainEntryProfile,
-                                onChange = onUpdateSettings,
-                                onOpenRules = onOpenRules,
-                                onPickChainEntry = onOpenChain,
-                                onOpenPage = onOpenSettingsPage,
-                                wlState = wlState,
-                            )
-                            SettingsCategory.ABOUT -> ChumpyAboutScreen(
-                                vpnStatus = homeState.vpn.status,
-                                onOpenDiag = onOpenDiag,
-                                onOpenBackup = { onOpenSettingsPage(SettingsPage.App) },
-                            )
-                        }
+                    } else {
+                        ShellPager(
+                            target = currentTarget,
+                            simpleTransitions = uiSettings.simpleTransitions,
+                            content = renderTarget,
+                        )
                     }
                 }
 
-                if (wide) {
-                    Row(
-                        Modifier
-                            .fillMaxSize()
-                            .windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal)),
+                if (wallpaper == null && !onHome) {
+                    AnimatedVisibility(
+                        visible = !onHome,
+                        enter = fadeIn(motion.defaultEffectsSpec()),
+                        exit = fadeOut(motion.fastEffectsSpec()),
                     ) {
-                        Box(Modifier.weight(1f).fillMaxHeight()) {
-                            CompositionLocalProvider(LocalBarReservedHeight provides FloatingBottomBarReservedHeight) {
-                                renderHome()
-                            }
-                        }
-                        Box(Modifier.weight(1f).fillMaxHeight()) {
-                            CompositionLocalProvider(
-                                LocalBarReservedHeight provides 0.dp,
-                                LocalBarCoverage provides remember { mutableStateOf(false) },
-                                LocalBarUnderlay provides remember { mutableStateOf(false) },
-                            ) {
-                                ShellPager(
-                                    target = currentTarget,
-                                    simpleTransitions = uiSettings.simpleTransitions,
-                                    content = renderTarget,
-                                )
-                            }
+                        Box(Modifier.fillMaxSize()) {
+                            val surface = MaterialTheme.colorScheme.surface
+                            Box(
+                                Modifier
+                                    .align(Alignment.TopCenter)
+                                    .fillMaxWidth()
+                                    .height(WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + 8.dp)
+                                    .drawBehind {
+                                        drawRect(
+                                            Brush.verticalGradient(
+                                                listOf(surface.copy(alpha = 0.97f), surface.copy(alpha = 0f)),
+                                            ),
+                                        )
+                                    },
+                            )
+                            Box(
+                                Modifier
+                                    .align(Alignment.BottomCenter)
+                                    .fillMaxWidth()
+                                    .height(
+                                        WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding() +
+                                            FloatingBottomBarReservedHeight + 8.dp,
+                                    )
+                                    .drawBehind {
+                                        drawRect(
+                                            Brush.verticalGradient(
+                                                listOf(surface.copy(alpha = 0f), surface.copy(alpha = 0.97f)),
+                                            ),
+                                        )
+                                    },
+                            )
                         }
                     }
-                } else {
-                    ShellPager(
-                        target = currentTarget,
-                        simpleTransitions = uiSettings.simpleTransitions,
-                        content = renderTarget,
+                }
+
+                val bar: @Composable BoxScope.() -> Unit = {
+                    FloatingBottomBar(
+                        selectedTab = selectedTab,
+                        onTabSelected = { selectedTab = it },
+                        settingsOpen = settingsOpen,
+                        onSettingsOpenChange = { settingsOpen = it },
+                        selectedCategory = selectedCategory,
+                        onCategorySelected = { selectedCategory = it },
+                        backdrop = if (frost) behindBar else null,
+                        modifier = Modifier.align(Alignment.BottomCenter),
                     )
                 }
-            }
-
-            if (wallpaper == null && !onHome) {
-                AnimatedVisibility(
-                    visible = !onHome,
-                    enter = fadeIn(motion.defaultEffectsSpec()),
-                    exit = fadeOut(motion.fastEffectsSpec()),
-                ) {
-                    Box(Modifier.fillMaxSize()) {
-                        val surface = MaterialTheme.colorScheme.surface
-                        Box(
-                            Modifier
-                                .align(Alignment.TopCenter)
-                                .fillMaxWidth()
-                                .height(WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + 8.dp)
-                                .drawBehind {
-                                    drawRect(
-                                        Brush.verticalGradient(
-                                            listOf(surface.copy(alpha = 0.97f), surface.copy(alpha = 0f)),
-                                        ),
-                                    )
-                                },
-                        )
-                        Box(
-                            Modifier
-                                .align(Alignment.BottomCenter)
-                                .fillMaxWidth()
-                                .height(
-                                    WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding() +
-                                        FloatingBottomBarReservedHeight + 8.dp,
-                                )
-                                .drawBehind {
-                                    drawRect(
-                                        Brush.verticalGradient(
-                                            listOf(surface.copy(alpha = 0f), surface.copy(alpha = 0.97f)),
-                                        ),
-                                    )
-                                },
-                        )
+                if (wide) {
+                    Box(
+                        Modifier
+                            .align(Alignment.BottomStart)
+                            .windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal))
+                            .fillMaxWidth(0.5f),
+                    ) {
+                        bar()
                     }
-                }
-            }
-
-            val bar: @Composable BoxScope.() -> Unit = {
-                FloatingBottomBar(
-                    selectedTab = selectedTab,
-                    onTabSelected = { selectedTab = it },
-                    settingsOpen = settingsOpen,
-                    onSettingsOpenChange = { settingsOpen = it },
-                    selectedCategory = selectedCategory,
-                    onCategorySelected = { selectedCategory = it },
-                    backdrop = if (frost) behindBar else null,
-                    modifier = Modifier.align(Alignment.BottomCenter),
-                )
-            }
-            if (wide) {
-                Box(
-                    Modifier
-                        .align(Alignment.BottomStart)
-                        .windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal))
-                        .fillMaxWidth(0.5f),
-                ) {
+                } else {
                     bar()
                 }
-            } else {
-                bar()
             }
         }
     }

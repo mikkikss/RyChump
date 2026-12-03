@@ -3,6 +3,9 @@ package dev.yzewe.rynet.ui
 import android.content.Context
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
@@ -26,6 +29,7 @@ import dev.yzewe.rynet.data.SubInfo
 import dev.yzewe.rynet.data.ThemeMode
 import dev.yzewe.rynet.data.VpnState
 import dev.yzewe.rynet.data.caption
+import dev.yzewe.rynet.ui.chumpy.components.ConnectEffectContainer
 import dev.yzewe.rynet.ui.chumpy.components.PrideFlag
 import dev.yzewe.rynet.ui.chumpy.components.countryFlagEmoji
 import dev.yzewe.rynet.ui.chumpy.components.splitLeadingEmoji
@@ -34,6 +38,8 @@ import dev.yzewe.rynet.ui.chumpy.components.splitLeadingPrideFlag
 import dev.yzewe.rynet.ui.chumpy.data.Accent
 import dev.yzewe.rynet.ui.chumpy.data.ChumpyUiSettings
 import dev.yzewe.rynet.ui.chumpy.data.ChumpyUiStore
+import dev.yzewe.rynet.ui.chumpy.data.ConnectAnimationStyle
+import dev.yzewe.rynet.ui.chumpy.data.ConnectButtonStyle
 import dev.yzewe.rynet.ui.chumpy.data.CustomIconStore
 import dev.yzewe.rynet.ui.chumpy.data.DailyTrafficStore
 import dev.yzewe.rynet.ui.chumpy.data.FlagStyle
@@ -748,5 +754,213 @@ class ChumpyUiSmokeTest {
         }
         rule.mainClock.advanceTimeBy(1000)
         assertEquals(0, rule.onAllNodesWithTag("home_server_drawer_list").fetchSemanticsNodes().size)
+    }
+
+    @Test
+    fun homeDrawerDeduplicatesPinnedServersAndTriggersPing() {
+        val profiles = (1..5).map { idx ->
+            Profile(
+                remarks = "srv-$idx",
+                name = "🇩🇪 Server $idx",
+                flag = "🇩🇪",
+                group = Group.Main,
+                kind = "VLESS",
+                supported = true,
+                hosts = listOf("s$idx.example.com"),
+                server = "s$idx.example.com",
+            )
+        }
+        val sub = Sub(
+            id = "sub1",
+            info = SubInfo("https://example.com", "MainSub", 0L, 0L, 0L, 0L, 0L, null),
+        )
+        var pingedSub: String? = null
+        rule.mainClock.autoAdvance = false
+        rule.setContent {
+            ChumpyTheme(ChumpyUiSettings(themeMode = ThemeMode.Dark)) {
+                ChumpyHomeScreen(
+                    state = ChumpyHomeState(
+                        subscriptionName = "MainSub",
+                        sub = sub.info,
+                        vpn = VpnState(Status.Off),
+                        profile = profiles[1],
+                        ping = 42,
+                    ),
+                    onToggle = {},
+                    onOpenServers = {},
+                    onPingCurrent = {},
+                    onOpenStats = {},
+                    onOpenAutoWhy = {},
+                    onOpenChain = {},
+                    onGeoDownload = {},
+                    onDismissAlert = {},
+                    onDismissUiError = {},
+                    serversDrawer = HomeServersDrawerState(
+                        subs = listOf(sub),
+                        shownSubId = "sub1",
+                        selection = Selection("sub1", "srv-2"),
+                        profiles = profiles,
+                        pings = profiles.associate { it.remarks to 40 },
+                        pingErrors = emptyMap(),
+                        pinging = false,
+                        waiting = { false },
+                        settings = Settings(pins = mapOf("sub1" to listOf("srv-1", "srv-3"))),
+                        onShowSub = {},
+                        onSelectProfile = { _, _ -> },
+                        onPingSub = { subId, _ -> pingedSub = subId },
+                        onStopPing = {},
+                    ),
+                )
+            }
+        }
+        rule.mainClock.advanceTimeBy(500)
+        rule.onNodeWithText("Server 2").performClick()
+        rule.mainClock.advanceTimeBy(800)
+
+        rule.onNodeWithTag("home_server_drawer_list").assertIsDisplayed()
+        assertEquals(1, rule.onAllNodesWithText("Server 1").fetchSemanticsNodes().size)
+        assertEquals(1, rule.onAllNodesWithText("Server 3").fetchSemanticsNodes().size)
+
+        rule.onNodeWithTag("home_drawer_ping_button").assertIsDisplayed().performClick()
+        rule.mainClock.advanceTimeBy(200)
+        assertEquals("sub1", pingedSub)
+    }
+
+    private fun verifyHomeButtonAndAnimation(
+        buttonStyle: ConnectButtonStyle,
+        animStyle: ConnectAnimationStyle,
+    ) {
+        val profile = Profile(
+            remarks = "fi-1",
+            name = "🇫🇮 Финляндия",
+            flag = "🇫🇮",
+            group = Group.Main,
+            kind = "VLESS",
+            supported = true,
+            hosts = listOf("fi.example.com"),
+            server = "fi.example.com",
+        )
+        var toggleCount = 0
+        rule.mainClock.autoAdvance = false
+        rule.setContent {
+            val ui = ChumpyUiSettings(
+                themeMode = ThemeMode.Dark,
+                connectButtonStyle = buttonStyle,
+                connectAnimationStyle = animStyle,
+            )
+            ChumpyTheme(ui) {
+                ConnectEffectContainer(style = animStyle) {
+                    ChumpyHomeScreen(
+                        state = ChumpyHomeState(
+                            subscriptionName = "MainSub",
+                            sub = null,
+                            vpn = VpnState(Status.Off),
+                            profile = profile,
+                            ping = 38,
+                        ),
+                        onToggle = { toggleCount++ },
+                        onOpenServers = {},
+                        onPingCurrent = {},
+                        onOpenStats = {},
+                        onOpenAutoWhy = {},
+                        onOpenChain = {},
+                        onGeoDownload = {},
+                        onDismissAlert = {},
+                        onDismissUiError = {},
+                    )
+                }
+            }
+        }
+        rule.mainClock.advanceTimeBy(300)
+        rule.onNodeWithTag("home_connect_button").assertIsDisplayed().performClick()
+        rule.mainClock.advanceTimeBy(1100)
+        assertEquals("Tap failed for $buttonStyle / $animStyle", 1, toggleCount)
+    }
+
+    @Test
+    fun connectButtonSettingsPersistAndAllStylesRespondToTap() {
+        val ctx = ApplicationProvider.getApplicationContext<Context>()
+        ChumpyUiStore.update(ctx) {
+            it.copy(
+                connectButtonStyle = ConnectButtonStyle.LIQUID_ORB,
+                connectAnimationStyle = ConnectAnimationStyle.EXPLOSION,
+            )
+        }
+        val persisted = ChumpyUiStore.current(ctx)
+        assertEquals(ConnectButtonStyle.LIQUID_ORB, persisted.connectButtonStyle)
+        assertEquals(ConnectAnimationStyle.EXPLOSION, persisted.connectAnimationStyle)
+
+        verifyHomeButtonAndAnimation(ConnectButtonStyle.COOKIE_FLOWER, ConnectAnimationStyle.EXPLOSION)
+    }
+
+    @Test
+    fun connectButtonLiquidOrbAndRippleAnimationWork() {
+        verifyHomeButtonAndAnimation(ConnectButtonStyle.LIQUID_ORB, ConnectAnimationStyle.RIPPLE_RINGS)
+    }
+
+    @Test
+    fun connectButtonPowerRingAndAuroraAnimationWork() {
+        verifyHomeButtonAndAnimation(ConnectButtonStyle.POWER_RING, ConnectAnimationStyle.AURORA_SWEEP)
+    }
+
+    @Test
+    fun connectButtonTextPillAndStarburstAnimationWork() {
+        verifyHomeButtonAndAnimation(ConnectButtonStyle.TEXT_PILL, ConnectAnimationStyle.STARBURST)
+    }
+
+    @Test
+    fun connectButtonWavePillAndLiquidWaveAnimationWork() {
+        verifyHomeButtonAndAnimation(ConnectButtonStyle.PILL_WAVE, ConnectAnimationStyle.LIQUID_WAVE)
+    }
+
+    @Test
+    fun connectAnimationNonePlaysCleanly() {
+        var anim by mutableStateOf(ConnectAnimationStyle.NONE)
+        val profile = Profile(
+            remarks = "fi-1",
+            name = "🇫🇮 Финляндия",
+            flag = "🇫🇮",
+            group = Group.Main,
+            kind = "VLESS",
+            supported = true,
+            hosts = listOf("fi.example.com"),
+            server = "fi.example.com",
+        )
+        var toggles = 0
+        rule.mainClock.autoAdvance = false
+        rule.setContent {
+            ChumpyTheme(
+                ChumpyUiSettings(
+                    themeMode = ThemeMode.Dark,
+                    connectButtonStyle = ConnectButtonStyle.COOKIE_FLOWER,
+                    connectAnimationStyle = anim,
+                ),
+            ) {
+                ConnectEffectContainer(style = anim) {
+                    ChumpyHomeScreen(
+                        state = ChumpyHomeState(
+                            subscriptionName = "MainSub",
+                            sub = null,
+                            vpn = VpnState(Status.Off),
+                            profile = profile,
+                            ping = 38,
+                        ),
+                        onToggle = { toggles++ },
+                        onOpenServers = {},
+                        onPingCurrent = {},
+                        onOpenStats = {},
+                        onOpenAutoWhy = {},
+                        onOpenChain = {},
+                        onGeoDownload = {},
+                        onDismissAlert = {},
+                        onDismissUiError = {},
+                    )
+                }
+            }
+        }
+        rule.mainClock.advanceTimeBy(300)
+        rule.onNodeWithTag("home_connect_button").assertIsDisplayed().performClick()
+        rule.mainClock.advanceTimeBy(300)
+        assertEquals(1, toggles)
     }
 }

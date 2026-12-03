@@ -16,6 +16,7 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
@@ -67,6 +68,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.scale
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
@@ -80,6 +82,7 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextOverflow
@@ -104,12 +107,15 @@ import dev.yzewe.rynet.plural
 import dev.yzewe.rynet.tr
 import dev.yzewe.rynet.ui.SettingsPage
 import dev.yzewe.rynet.ui.chumpy.components.AccentRow
+import dev.yzewe.rynet.ui.chumpy.components.ConnectButtonStylePreview
+import dev.yzewe.rynet.ui.chumpy.components.ConnectEffectContainer
 import dev.yzewe.rynet.ui.chumpy.components.CountryFlag
 import dev.yzewe.rynet.ui.chumpy.components.EditableFieldRow
 import dev.yzewe.rynet.ui.chumpy.components.FontPickerRow
 import dev.yzewe.rynet.ui.chumpy.components.IconChoice
 import dev.yzewe.rynet.ui.chumpy.components.IconChoiceRow
 import dev.yzewe.rynet.ui.chumpy.components.LocalBarReservedHeight
+import dev.yzewe.rynet.ui.chumpy.components.LocalConnectEffectTrigger
 import dev.yzewe.rynet.ui.chumpy.components.OutgoingRow
 import dev.yzewe.rynet.ui.chumpy.components.PlainRow
 import dev.yzewe.rynet.ui.chumpy.components.RainbowFlag
@@ -126,6 +132,8 @@ import dev.yzewe.rynet.ui.chumpy.components.screenPadding
 import dev.yzewe.rynet.ui.chumpy.components.smallScreenByWidth
 import dev.yzewe.rynet.ui.chumpy.data.Accent
 import dev.yzewe.rynet.ui.chumpy.data.ChumpyUiSettings
+import dev.yzewe.rynet.ui.chumpy.data.ConnectAnimationStyle
+import dev.yzewe.rynet.ui.chumpy.data.ConnectButtonStyle
 import dev.yzewe.rynet.ui.chumpy.data.CustomIconStore
 import dev.yzewe.rynet.ui.chumpy.data.FlagStyle
 import dev.yzewe.rynet.ui.chumpy.data.GreetingMode
@@ -184,8 +192,26 @@ fun ChumpyInterfaceScreen(
 
     var showCustomTexts by rememberSaveable { mutableStateOf(false) }
     var showHomeElements by rememberSaveable { mutableStateOf(false) }
+    var showButtonStyle by rememberSaveable { mutableStateOf(false) }
+    var showConnectAnim by rememberSaveable { mutableStateOf(false) }
     var showServerInfo by rememberSaveable { mutableStateOf(false) }
     var showServerSort by rememberSaveable { mutableStateOf(false) }
+
+    if (showButtonStyle) {
+        ConnectButtonPickerDialog(
+            current = uiSettings.connectButtonStyle,
+            onSelect = { style -> onUiChange { it.copy(connectButtonStyle = style) } },
+            onDismiss = { showButtonStyle = false },
+        )
+    }
+
+    if (showConnectAnim) {
+        ConnectAnimationPickerDialog(
+            current = uiSettings.connectAnimationStyle,
+            onSelect = { anim -> onUiChange { it.copy(connectAnimationStyle = anim) } },
+            onDismiss = { showConnectAnim = false },
+        )
+    }
 
     if (showCustomTexts) {
         CustomTextsDialog(
@@ -375,10 +401,26 @@ fun ChumpyInterfaceScreen(
                     onClick = { showHomeElements = true },
                 )
             },
+            {
+                ScreenLinkRow(
+                    title = tr("Кнопка включения", "Connect button"),
+                    supporting = uiSettings.connectButtonStyle.title(),
+                    icon = R.drawable.chumpy_ic_power,
+                    onClick = { showButtonStyle = true },
+                )
+            },
+            {
+                ScreenLinkRow(
+                    title = tr("Анимация при включении", "Connect animation"),
+                    supporting = uiSettings.connectAnimationStyle.title(),
+                    icon = R.drawable.chumpy_ic_waving_hand,
+                    onClick = { showConnectAnim = true },
+                )
+            },
             isVisible = { idx ->
                 when (idx) {
                     1 -> uiSettings.homeStyle == HomeStyle.RYNET
-                    3 -> uiSettings.homeStyle == HomeStyle.CHUMPY
+                    3, 4 -> uiSettings.homeStyle == HomeStyle.CHUMPY
                     else -> true
                 }
             },
@@ -1675,6 +1717,195 @@ private fun HomeElementsDialog(
                     checked = uiSettings.showHomeLoss,
                     onChange = { checked -> onUiChange { it.copy(showHomeLoss = checked) } },
                 )
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) {
+                Text(tr("Готово", "Done"))
+            }
+        },
+    )
+}
+
+@Composable
+private fun ConnectButtonPickerDialog(
+    current: ConnectButtonStyle,
+    onSelect: (ConnectButtonStyle) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val colors = MaterialTheme.colorScheme
+    val poke = rememberHapticPoke()
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(tr("Стиль кнопки включения", "Connect button style")) },
+        text = {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                ConnectButtonStyle.entries.forEach { option ->
+                    val chosen = option == current
+                    Surface(
+                        onClick = {
+                            poke()
+                            onSelect(option)
+                        },
+                        shape = RoundedCornerShape(16.dp),
+                        color = if (chosen) colors.primaryContainer else colors.surfaceContainerHigh,
+                        contentColor = if (chosen) colors.onPrimaryContainer else colors.onSurface,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            ConnectButtonStylePreview(style = option, selected = chosen)
+                            Column(Modifier.weight(1f)) {
+                                Text(
+                                    text = option.title(),
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                                Text(
+                                    text = option.summary(),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = if (chosen) colors.onPrimaryContainer.copy(alpha = 0.78f) else colors.onSurfaceVariant,
+                                )
+                            }
+                            if (chosen) {
+                                Icon(
+                                    painter = painterResource(R.drawable.chumpy_ic_check),
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) {
+                Text(tr("Готово", "Done"))
+            }
+        },
+    )
+}
+
+@Composable
+private fun ConnectAnimationPickerDialog(
+    current: ConnectAnimationStyle,
+    onSelect: (ConnectAnimationStyle) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val colors = MaterialTheme.colorScheme
+    val poke = rememberHapticPoke()
+    val shellTrigger = LocalConnectEffectTrigger.current
+    var previewTrigger by remember { mutableIntStateOf(0) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(tr("Анимация при включении", "Connect animation")) },
+        text = {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(20.dp),
+                    color = colors.surfaceContainerHighest,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(112.dp)
+                        .clickable {
+                            poke()
+                            previewTrigger++
+                            shellTrigger?.invoke(Offset.Unspecified)
+                        },
+                ) {
+                    ConnectEffectContainer(
+                        style = current,
+                        externalTriggerKey = previewTrigger,
+                        externalOriginFraction = Offset(0.5f, 0.72f),
+                        modifier = Modifier.fillMaxSize(),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(14.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Text(
+                                    text = tr("RyChump · Подключено", "RyChump · Connected"),
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = colors.onSurface,
+                                )
+                                Surface(
+                                    shape = CircleShape,
+                                    color = colors.primary,
+                                    contentColor = colors.onPrimary,
+                                ) {
+                                    Text(
+                                        text = tr("Нажмите для предпросмотра", "Tap to preview"),
+                                        style = MaterialTheme.typography.labelMedium,
+                                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                ConnectAnimationStyle.entries.forEach { option ->
+                    val chosen = option == current
+                    Surface(
+                        onClick = {
+                            poke()
+                            onSelect(option)
+                            previewTrigger++
+                        },
+                        shape = RoundedCornerShape(16.dp),
+                        color = if (chosen) colors.primaryContainer else colors.surfaceContainerHigh,
+                        contentColor = if (chosen) colors.onPrimaryContainer else colors.onSurface,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Column(Modifier.weight(1f)) {
+                                Text(
+                                    text = option.title(),
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                                Text(
+                                    text = option.summary(),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = if (chosen) colors.onPrimaryContainer.copy(alpha = 0.78f) else colors.onSurfaceVariant,
+                                )
+                            }
+                            if (chosen) {
+                                Icon(
+                                    painter = painterResource(R.drawable.chumpy_ic_check),
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            }
+                        }
+                    }
+                }
             }
         },
         confirmButton = {

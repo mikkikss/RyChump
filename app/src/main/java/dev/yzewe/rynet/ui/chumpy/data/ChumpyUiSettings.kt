@@ -15,6 +15,60 @@ enum class HomeStyle { CHUMPY, RYNET }
 
 enum class GreetingMode { TIME_OF_DAY, CUSTOM, HIDDEN }
 
+enum class ConnectButtonStyle {
+    PILL_WAVE,
+    COOKIE_FLOWER,
+    LIQUID_ORB,
+    POWER_RING,
+    TEXT_PILL;
+
+    val isHeroCentered: Boolean
+        get() = this == COOKIE_FLOWER || this == LIQUID_ORB || this == POWER_RING
+
+    fun title(): String = when (this) {
+        PILL_WAVE -> tr("Волна в пилюле", "Wavy pill")
+        COOKIE_FLOWER -> tr("Цветок M3", "M3 Cookie flower")
+        LIQUID_ORB -> tr("Жидкий шар", "Liquid wave orb")
+        POWER_RING -> tr("Орбита питания", "Power orbit ring")
+        TEXT_PILL -> tr("Кнопка с текстом", "Labeled pill")
+    }
+
+    fun summary(): String = when (this) {
+        PILL_WAVE -> tr("Классическая нижняя пилюля с живой волной", "Classic bottom pill with live sine wave")
+        COOKIE_FLOWER -> tr("Большой многослойный цветок в центре экрана", "Large layered M3 flower in the center")
+        LIQUID_ORB -> tr("Большой шар с переливающимися волнами внутри", "Large circular orb with animated liquid waves")
+        POWER_RING -> tr("Круглое ядро с пульсирующими орбитами", "Circular power core with pulsing rings")
+        TEXT_PILL -> tr("Нижняя кнопка с иконкой питания и статусом", "Bottom pill with power icon and status label")
+    }
+}
+
+enum class ConnectAnimationStyle {
+    LIQUID_WAVE,
+    EXPLOSION,
+    RIPPLE_RINGS,
+    AURORA_SWEEP,
+    STARBURST,
+    NONE;
+
+    fun title(): String = when (this) {
+        LIQUID_WAVE -> tr("Жидкая волна", "Liquid shockwave")
+        EXPLOSION -> tr("Взрыв частиц", "Particle explosion")
+        RIPPLE_RINGS -> tr("Импульс-кольца", "Pulse rings")
+        AURORA_SWEEP -> tr("Сияние", "Aurora wave")
+        STARBURST -> tr("Вспышка лучей", "Starburst")
+        NONE -> tr("Без анимации", "Off")
+    }
+
+    fun summary(): String = when (this) {
+        LIQUID_WAVE -> tr("Волна преломления по всему экрану", "Full-screen glass refraction shockwave")
+        EXPLOSION -> tr("Яркий взрыв частиц и вспышка из кнопки", "Vibrant burst of sparks and shock ring")
+        RIPPLE_RINGS -> tr("Тройные расходящиеся неоновые кольца", "Triple expanding concentric neon rings")
+        AURORA_SWEEP -> tr("Мягкая волна сияния снизу вверх", "Luminous aurora curtain sweeping upward")
+        STARBURST -> tr("Лучи и звёздная вспышка M3", "Radiant rays and starburst flash")
+        NONE -> tr("Отключить эффект при подключении", "Disable connect effect")
+    }
+}
+
 enum class Accent(val hue: Float) {
     ADAPTIVE(0f),
     WALLPAPER_1(0f),
@@ -106,6 +160,8 @@ data class ChumpyUiSettings(
     val showHomeCustomIcon: Boolean = false,
     val customIconInNotification: Boolean = true,
     val customIconEpoch: Int = 0,
+    val connectButtonStyle: ConnectButtonStyle = ConnectButtonStyle.PILL_WAVE,
+    val connectAnimationStyle: ConnectAnimationStyle = ConnectAnimationStyle.LIQUID_WAVE,
 )
 
 object ChumpyUiStore {
@@ -222,6 +278,8 @@ object ChumpyUiStore {
             showHomeCustomIcon = prefs.getBoolean(KEY_SHOW_HOME_CUSTOM_ICON, false),
             customIconInNotification = prefs.getBoolean(KEY_CUSTOM_ICON_NOTIF, true),
             customIconEpoch = prefs.getInt(KEY_CUSTOM_ICON_EPOCH, 0),
+            connectButtonStyle = enumEntry(prefs.getString(KEY_CONNECT_BUTTON_STYLE, null), ConnectButtonStyle.PILL_WAVE),
+            connectAnimationStyle = enumEntry(prefs.getString(KEY_CONNECT_ANIMATION_STYLE, null), ConnectAnimationStyle.LIQUID_WAVE),
         )
     }
 
@@ -283,6 +341,8 @@ object ChumpyUiStore {
             putBoolean(KEY_SHOW_HOME_CUSTOM_ICON, settings.showHomeCustomIcon)
             putBoolean(KEY_CUSTOM_ICON_NOTIF, settings.customIconInNotification)
             putInt(KEY_CUSTOM_ICON_EPOCH, settings.customIconEpoch)
+            putString(KEY_CONNECT_BUTTON_STYLE, settings.connectButtonStyle.name)
+            putString(KEY_CONNECT_ANIMATION_STYLE, settings.connectAnimationStyle.name)
         }.apply()
     }
 
@@ -342,4 +402,6 @@ object ChumpyUiStore {
     private const val KEY_SHOW_HOME_CUSTOM_ICON = "show_home_custom_icon"
     private const val KEY_CUSTOM_ICON_NOTIF = "custom_icon_in_notification"
     private const val KEY_CUSTOM_ICON_EPOCH = "custom_icon_epoch"
+    private const val KEY_CONNECT_BUTTON_STYLE = "connect_button_style"
+    private const val KEY_CONNECT_ANIMATION_STYLE = "connect_animation_style"
 }

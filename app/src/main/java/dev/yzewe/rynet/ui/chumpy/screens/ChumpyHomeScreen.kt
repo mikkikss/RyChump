@@ -62,8 +62,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
@@ -89,8 +87,6 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Path
-import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
@@ -136,6 +132,7 @@ import dev.yzewe.rynet.ui.chumpy.components.CookieBackdrop
 import dev.yzewe.rynet.ui.chumpy.components.EmojiFlag
 import dev.yzewe.rynet.ui.chumpy.components.EmojiStickers
 import dev.yzewe.rynet.ui.chumpy.components.ErrorCard
+import dev.yzewe.rynet.ui.chumpy.components.HomeConnectButton
 import dev.yzewe.rynet.ui.chumpy.components.InfoChip
 import dev.yzewe.rynet.ui.chumpy.components.LocalBarReservedHeight
 import dev.yzewe.rynet.ui.chumpy.components.PrideFlagIcon
@@ -158,11 +155,8 @@ import dev.yzewe.rynet.ui.chumpy.wallpapers.withSurfaceOpacity
 import dev.yzewe.rynet.ui.sorted
 import java.util.Calendar
 import java.util.Locale
-import kotlin.math.PI
 import kotlin.math.max
-import kotlin.math.min
 import kotlin.math.roundToInt
-import kotlin.math.sin
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
@@ -205,6 +199,7 @@ data class HomeServersDrawerState(
     val onSelectProfile: (String, Profile) -> Unit,
     val onPingSub: (String, List<String>?) -> Unit,
     val onStopPing: () -> Unit,
+    val pingProgress: Pair<Int, Int> = 0 to 0,
 )
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -249,6 +244,15 @@ fun ChumpyHomeScreen(
     val poke = rememberHapticPoke()
     val density = LocalDensity.current
     val onStage = LocalPageOnStage.current
+    val ui = LocalUiSettings.current
+    val buttonStyle = ui.connectButtonStyle
+    val connectStatusLabel = when {
+        state.vpn.status == Status.On || state.vpn.blocked ->
+            ui.statusConnectedText.trim().ifEmpty { tr("Подключено", "Connected") }
+        state.vpn.status == Status.Connecting ->
+            ui.statusConnectingText.trim().ifEmpty { tr("Подключение…", "Connecting…") }
+        else -> tr("Подключить", "Connect")
+    }
 
     LaunchedEffect(onStage) {
         if (!onStage && (drawerProgress.value > 0f || drawerExpandedMode)) {
@@ -283,7 +287,20 @@ fun ChumpyHomeScreen(
             .windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal))
             .padding(horizontal = if (isSmallScreen()) 16.dp else 32.dp),
     ) {
-        BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
+        BoxWithConstraints(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+                .then(
+                    if (buttonStyle.isHeroCentered) {
+                        Modifier
+                            .navigationBarsPadding()
+                            .padding(bottom = LocalBarReservedHeight.current + 8.dp)
+                    } else {
+                        Modifier
+                    },
+                ),
+        ) {
             val statusBarTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
             var collapsedHeightPx by remember { mutableIntStateOf(0) }
             val collapsedHeight = if (collapsedHeightPx > 0) {
@@ -387,117 +404,148 @@ fun ChumpyHomeScreen(
                     ),
             ) {
                 val heroMaxShiftPx = with(density) { 40.dp.toPx() }
-                Column(
-                    modifier = Modifier
-                        .align(Alignment.BottomStart)
-                        .fillMaxWidth()
-                        .padding(bottom = collapsedHeight + bottomGap)
-                        .then(
-                            if (serversDrawer != null) Modifier.nestedScroll(heroNestedScroll) else Modifier,
-                        )
-                        .verticalScroll(scroll, enabled = !drawerExpandedMode)
-                        .graphicsLayer {
-                            val p = drawerProgress.value.coerceIn(0f, 1f)
-                            alpha = (1f - p * 2.2f).coerceIn(0f, 1f)
-                            val s = lerpFloat(1f, 0.93f, p)
-                            scaleX = s
-                            scaleY = s
-                            translationY = -heroMaxShiftPx * p
-                        },
-                ) {
-                    val context = LocalContext.current
-                    val ui = LocalUiSettings.current
-                    val customIcon = remember(ui.useCustomIcon, ui.customIconEpoch) {
-                        if (ui.useCustomIcon) CustomIconStore.loadBitmap(context)?.asImageBitmap() else null
-                    }
-                    val currentIcon = remember(ui.useCustomIcon, ui.customIconEpoch) {
-                        AppIcon.current(context)
-                    }
-                    val brand = ui.appBrandTitle.trim()
-                    val showBrandRow = ui.showHomeBrand && brand.isNotEmpty()
-                    if (showBrandRow) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            if (customIcon != null) {
-                                Image(
-                                    bitmap = customIcon,
-                                    contentDescription = null,
-                                    contentScale = ContentScale.Crop,
-                                    modifier = Modifier
-                                        .size(24.dp)
-                                        .clip(RoundedCornerShape(7.dp)),
-                                )
-                            } else {
-                                BuiltInAppIconBadge(
-                                    variant = currentIcon,
-                                    modifier = Modifier.size(24.dp),
-                                    shape = RoundedCornerShape(7.dp),
-                                    borderWidth = 0.dp,
+                val heroMotionModifier = Modifier.graphicsLayer {
+                    val p = drawerProgress.value.coerceIn(0f, 1f)
+                    alpha = (1f - p * 2.2f).coerceIn(0f, 1f)
+                    val s = lerpFloat(1f, 0.93f, p)
+                    scaleX = s
+                    scaleY = s
+                    translationY = -heroMaxShiftPx * p
+                }
+                val renderHeroDetails: @Composable (Modifier) -> Unit = { colMod ->
+                    Column(modifier = colMod) {
+                        val context = LocalContext.current
+                        val customIcon = remember(ui.useCustomIcon, ui.customIconEpoch) {
+                            if (ui.useCustomIcon) CustomIconStore.loadBitmap(context)?.asImageBitmap() else null
+                        }
+                        val currentIcon = remember(ui.useCustomIcon, ui.customIconEpoch) {
+                            AppIcon.current(context)
+                        }
+                        val brand = ui.appBrandTitle.trim()
+                        val showBrandRow = ui.showHomeBrand && brand.isNotEmpty()
+                        if (showBrandRow) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                if (customIcon != null) {
+                                    Image(
+                                        bitmap = customIcon,
+                                        contentDescription = null,
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier
+                                            .size(24.dp)
+                                            .clip(RoundedCornerShape(7.dp)),
+                                    )
+                                } else {
+                                    BuiltInAppIconBadge(
+                                        variant = currentIcon,
+                                        modifier = Modifier.size(24.dp),
+                                        shape = RoundedCornerShape(7.dp),
+                                        borderWidth = 0.dp,
+                                    )
+                                }
+                                Text(
+                                    text = brand,
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = titleColor,
                                 )
                             }
+                        }
+                        val greeting = rememberGreetingText(ui)
+                        if (!greeting.isNullOrBlank()) {
+                            if (showBrandRow) {
+                                Spacer(Modifier.height(4.dp))
+                            }
                             Text(
-                                text = brand,
-                                style = MaterialTheme.typography.titleMedium,
-                                color = titleColor,
+                                text = greeting,
+                                style = MaterialTheme.typography.displayMedium,
+                                color = greetingColor,
                             )
                         }
-                    }
-                    val greeting = rememberGreetingText(ui)
-                    if (!greeting.isNullOrBlank()) {
-                        if (showBrandRow) {
-                            Spacer(Modifier.height(4.dp))
-                        }
-                        Text(
-                            text = greeting,
-                            style = MaterialTheme.typography.displayMedium,
-                            color = greetingColor,
-                        )
-                    }
 
-                    Spacer(Modifier.height(16.dp))
-                    HomeInfoChips(
-                        state = state,
-                        onPingCurrent = onPingCurrent,
-                        onOpenStats = onOpenStats,
-                        onOpenAutoWhy = onOpenAutoWhy,
-                        onOpenChain = onOpenChain,
-                        onOpenWhitelist = onOpenWhitelist,
-                    )
-
-                    Spacer(Modifier.height(12.dp))
-                    val activeError = state.uiError ?: state.vpn.error
-                    HomeAppear(visible = activeError != null) {
-                        activeError?.let { msg ->
-                            ErrorCard(
-                                message = msg,
-                                supporting = tr("Подробности в Статистике → Логи ядра", "See details in Stats → Core logs"),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(bottom = 10.dp)
-                                    .then(
-                                        if (state.uiError != null) Modifier.clickable(onClick = onDismissUiError) else Modifier,
-                                    ),
-                            )
-                        }
-                    }
-                    HomeAppear(visible = state.geoWarn) {
-                        GeoWarnCard(
-                            busy = state.geoBusy,
-                            onDownload = onGeoDownload,
-                            modifier = Modifier.padding(bottom = 10.dp),
+                        Spacer(Modifier.height(16.dp))
+                        HomeInfoChips(
+                            state = state,
+                            onPingCurrent = onPingCurrent,
+                            onOpenStats = onOpenStats,
+                            onOpenAutoWhy = onOpenAutoWhy,
+                            onOpenChain = onOpenChain,
+                            onOpenWhitelist = onOpenWhitelist,
                         )
-                    }
-                    HomeAppear(visible = state.alert != null) {
-                        state.alert?.let { alert ->
-                            ExpiryAlertCard(
-                                alert = alert,
-                                onDismiss = { onDismissAlert(alert.sub) },
+
+                        Spacer(Modifier.height(12.dp))
+                        val activeError = state.uiError ?: state.vpn.error
+                        HomeAppear(visible = activeError != null) {
+                            activeError?.let { msg ->
+                                ErrorCard(
+                                    message = msg,
+                                    supporting = tr("Подробности в Статистике → Логи ядра", "See details in Stats → Core logs"),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(bottom = 10.dp)
+                                        .then(
+                                            if (state.uiError != null) Modifier.clickable(onClick = onDismissUiError) else Modifier,
+                                        ),
+                                )
+                            }
+                        }
+                        HomeAppear(visible = state.geoWarn) {
+                            GeoWarnCard(
+                                busy = state.geoBusy,
+                                onDownload = onGeoDownload,
                                 modifier = Modifier.padding(bottom = 10.dp),
                             )
                         }
+                        HomeAppear(visible = state.alert != null) {
+                            state.alert?.let { alert ->
+                                ExpiryAlertCard(
+                                    alert = alert,
+                                    onDismiss = { onDismissAlert(alert.sub) },
+                                    modifier = Modifier.padding(bottom = 10.dp),
+                                )
+                            }
+                        }
                     }
+                }
+
+                val heroScrollModifier = Modifier
+                    .fillMaxWidth()
+                    .then(if (serversDrawer != null) Modifier.nestedScroll(heroNestedScroll) else Modifier)
+                    .verticalScroll(scroll, enabled = !drawerExpandedMode)
+
+                if (buttonStyle.isHeroCentered) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(bottom = collapsedHeight + bottomGap)
+                            .then(heroMotionModifier),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxWidth()
+                                .padding(top = statusBarTop + 8.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            HomeConnectButton(
+                                style = buttonStyle,
+                                status = state.vpn.status,
+                                blocked = state.vpn.blocked,
+                                statusLabel = connectStatusLabel,
+                                onToggle = onToggle,
+                            )
+                        }
+                        renderHeroDetails(heroScrollModifier)
+                    }
+                } else {
+                    renderHeroDetails(
+                        Modifier
+                            .align(Alignment.BottomStart)
+                            .padding(bottom = collapsedHeight + bottomGap)
+                            .then(heroScrollModifier)
+                            .then(heroMotionModifier),
+                    )
                 }
 
                 HomeExpandableServerCard(
@@ -541,14 +589,18 @@ fun ChumpyHomeScreen(
             }
         }
 
-        ConnectPillButton(
-            status = state.vpn.status,
-            blocked = state.vpn.blocked,
-            onToggle = onToggle,
-            modifier = Modifier
-                .navigationBarsPadding()
-                .padding(bottom = LocalBarReservedHeight.current + 8.dp),
-        )
+        if (!buttonStyle.isHeroCentered) {
+            HomeConnectButton(
+                style = buttonStyle,
+                status = state.vpn.status,
+                blocked = state.vpn.blocked,
+                statusLabel = connectStatusLabel,
+                onToggle = onToggle,
+                modifier = Modifier
+                    .navigationBarsPadding()
+                    .padding(bottom = LocalBarReservedHeight.current + 8.dp),
+            )
+        }
     }
 }
 
@@ -907,6 +959,16 @@ private fun HomeExpandableServerCard(
             serversDrawer.profiles.pinnedBy(pinnedRemarks)
         }
         val pinnedSet = remember(pinnedRemarks) { pinnedRemarks.toSet() }
+        val dedupedSections = remember(orderedSections, pinnedSet) {
+            if (pinnedSet.isEmpty()) {
+                orderedSections
+            } else {
+                orderedSections.mapNotNull { sec ->
+                    val remaining = sec.items.filterNot { it.remarks in pinnedSet }
+                    if (remaining.isEmpty()) null else sec.copy(items = remaining)
+                }
+            }
+        }
         val totalCount = remember(serversDrawer.profiles) {
             serversDrawer.profiles.count { it.supported && !it.placeholder }
         }
@@ -914,7 +976,7 @@ private fun HomeExpandableServerCard(
             shownSub,
             activeSubId,
             selectedRemarks,
-            orderedSections,
+            dedupedSections,
             pinnedProfiles,
             pinnedSet,
             totalCount,
@@ -923,7 +985,7 @@ private fun HomeExpandableServerCard(
                 shownSub = shownSub,
                 activeSubId = activeSubId,
                 selectedRemarks = selectedRemarks,
-                orderedSections = orderedSections,
+                orderedSections = dedupedSections,
                 pinnedProfiles = pinnedProfiles,
                 pinnedSet = pinnedSet,
                 totalCount = totalCount,
@@ -1289,10 +1351,9 @@ private fun HomeInlineServersContent(
                 }
 
                 if (activeSubId != null) {
-                    HomeHeaderIconButton(
-                        icon = R.drawable.chumpy_ic_renew,
-                        contentDescription = if (drawer.pinging) tr("Остановить пинг", "Stop ping") else tr("Проверить пинг", "Ping servers"),
-                        active = drawer.pinging,
+                    HomeDrawerPingButton(
+                        pinging = drawer.pinging,
+                        pingProgress = drawer.pingProgress,
                         rotationDeg = spinAngle?.value ?: 0f,
                         onClick = {
                             poke()
@@ -1456,6 +1517,49 @@ private fun HomeInlineServersContent(
                     isFirstSection = false
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun HomeDrawerPingButton(
+    pinging: Boolean,
+    pingProgress: Pair<Int, Int>,
+    rotationDeg: Float,
+    onClick: () -> Unit,
+) {
+    val colors = MaterialTheme.colorScheme
+    val label = when {
+        pinging && pingProgress.second > 0 -> "${pingProgress.first}/${pingProgress.second}"
+        pinging -> tr("Стоп", "Stop")
+        else -> tr("Пинг", "Ping")
+    }
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(12.dp),
+        color = if (pinging) colors.primaryContainer else colors.surfaceContainer,
+        contentColor = if (pinging) colors.onPrimaryContainer else colors.onSurfaceVariant,
+        modifier = Modifier
+            .height(34.dp)
+            .testTag("home_drawer_ping_button"),
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
+        ) {
+            Icon(
+                painter = painterResource(if (pinging) R.drawable.chumpy_ic_renew else R.drawable.chumpy_ic_speed_normal),
+                contentDescription = if (pinging) tr("Остановить пинг", "Stop ping") else tr("Проверить пинг", "Ping servers"),
+                modifier = Modifier
+                    .size(16.dp)
+                    .graphicsLayer { rotationZ = if (pinging) rotationDeg else 0f },
+            )
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelMedium,
+                maxLines = 1,
+            )
         }
     }
 }
@@ -1811,140 +1915,6 @@ private fun ExpiryAlertCard(
                 contentDescription = tr("Скрыть", "Dismiss"),
                 modifier = Modifier.size(18.dp),
             )
-        }
-    }
-}
-
-@Composable
-private fun ConnectPillButton(
-    status: Status,
-    blocked: Boolean,
-    onToggle: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val colors = MaterialTheme.colorScheme
-    val motion = MaterialTheme.motionScheme
-    val up = status == Status.On || blocked
-    val active = up || status == Status.Connecting
-    val container by animateColorAsState(
-        targetValue = (if (up) colors.primary else colors.secondaryContainer).withSurfaceOpacity(),
-        animationSpec = motion.defaultEffectsSpec(),
-        label = "button container",
-    )
-    val content by animateColorAsState(
-        targetValue = if (up) colors.onPrimary else colors.onSecondaryContainer,
-        animationSpec = motion.defaultEffectsSpec(),
-        label = "button content",
-    )
-    val poke = rememberHapticPoke()
-    Button(
-        onClick = {
-            poke()
-            onToggle()
-        },
-        colors = ButtonDefaults.buttonColors(
-            containerColor = container,
-            contentColor = content,
-        ),
-        contentPadding = PaddingValues(horizontal = 24.dp, vertical = 0.dp),
-        modifier = modifier
-            .height(64.dp)
-            .fillMaxWidth(),
-    ) {
-        WavyConnectBar(
-            active = active,
-            connecting = status == Status.Connecting,
-            color = content,
-            trackColor = content.copy(alpha = 0.30f),
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(20.dp),
-        )
-    }
-}
-
-@Composable
-private fun WavyConnectBar(
-    active: Boolean,
-    connecting: Boolean,
-    color: Color,
-    trackColor: Color,
-    modifier: Modifier = Modifier,
-) {
-    val wavelength = 28.dp
-    val amplitude = 5.dp
-    val stroke = 6.dp
-    val gap = 4.dp
-    val motion = MaterialTheme.motionScheme
-    val fill by animateFloatAsState(
-        targetValue = when {
-            active && !connecting -> 1f
-            connecting -> 0.55f
-            else -> 0f
-        },
-        animationSpec = motion.defaultSpatialSpec(),
-        label = "fill",
-    )
-    val onStage = LocalPageOnStage.current
-    val waving by remember(onStage) { derivedStateOf { onStage && fill > 0.001f } }
-    val phase = if (waving) {
-        rememberInfiniteTransition(label = "wave").animateFloat(
-            initialValue = 0f,
-            targetValue = 1f,
-            animationSpec = infiniteRepeatable(tween(1600, easing = LinearEasing)),
-            label = "wave phase",
-        )
-    } else {
-        null
-    }
-
-    Canvas(modifier) {
-        val widthPx = size.width
-        val centerY = size.height / 2f
-        val strokePx = stroke.toPx()
-        val amplitudePx = amplitude.toPx()
-        val wavelengthPx = wavelength.toPx()
-        val phasePx = (phase?.value ?: 0f) * wavelengthPx
-
-        fun wavePath(x0: Float, x1: Float, amp: Float): Path {
-            val path = Path()
-            var x = x0
-            var y = centerY + amp * sin(2.0 * PI * (x + phasePx) / wavelengthPx).toFloat()
-            path.moveTo(x, y)
-            val step = wavelengthPx / 16f
-            while (x < x1) {
-                x = min(x + step, x1)
-                y = centerY + amp * sin(2.0 * PI * (x + phasePx) / wavelengthPx).toFloat()
-                path.lineTo(x, y)
-            }
-            return path
-        }
-
-        val wavyStroke = Stroke(width = strokePx, cap = StrokeCap.Round)
-        val gapPx = gap.toPx()
-        val inset = strokePx / 2f
-
-        fun flatTrack(x0: Float, x1: Float) {
-            if (x1 - x0 <= inset) return
-            drawLine(
-                color = trackColor,
-                start = Offset(max(x0, inset), centerY),
-                end = Offset(min(x1, widthPx - inset), centerY),
-                strokeWidth = strokePx,
-                cap = StrokeCap.Round,
-            )
-        }
-
-        when {
-            fill >= 0.999f ->
-                drawPath(wavePath(0f, widthPx, amplitudePx), color, style = wavyStroke)
-            fill <= 0.001f ->
-                flatTrack(0f, widthPx)
-            else -> {
-                val right = widthPx * fill
-                flatTrack(right + gapPx, widthPx)
-                drawPath(wavePath(0f, right, amplitudePx), color, style = wavyStroke)
-            }
         }
     }
 }
