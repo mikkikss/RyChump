@@ -155,18 +155,24 @@ internal fun RynetService.probe(l: Live, settings: Settings, chain: Boolean = !W
     CaRoots.ensure()
     val tune = Tune.json(this, settings, chain = chain, exit = Selection(l.sub, l.profile), servers = false).toString()
     val body = Subs.body(this, l.sub) ?: return@runCatching null
-    JSONObject(Native.ping(this, body, JSONArray(listOf(l.profile)).toString(), PingMode.Proxy.code, 1, (settings.pingTimeout * 1000).coerceAtLeast(5000), null, settings.pingUrl, tune)).opt(l.profile)
+    val prepared = if (!chain) dev.yzewe.rynet.data.ChainConfigBuilder.prepareWlConfig(body, l.profile) else null
+    val pingBody = prepared?.configJson ?: body
+    val pingProfile = prepared?.profileName ?: l.profile
+    JSONObject(Native.ping(this, pingBody, JSONArray(listOf(pingProfile)).toString(), PingMode.Proxy.code, 1, (settings.pingTimeout * 1000).coerceAtLeast(5000), null, settings.pingUrl, tune)).opt(pingProfile)
 }.getOrNull()
 
 internal fun RynetService.measurePing(l: Live, settings: Settings, chain: Boolean = !WhitelistBypass.isActive(this)): Any? = runCatching {
     CaRoots.ensure()
     val tune = Tune.json(this, settings, chain = chain, exit = Selection(l.sub, l.profile), servers = false).toString()
     val body = Subs.body(this, l.sub) ?: return@runCatching null
+    val prepared = if (!chain) dev.yzewe.rynet.data.ChainConfigBuilder.prepareWlConfig(body, l.profile) else null
+    val pingBody = prepared?.configJson ?: body
+    val pingProfile = prepared?.profileName ?: l.profile
     JSONObject(
         Native.ping(
             this,
-            body,
-            JSONArray(listOf(l.profile)).toString(),
+            pingBody,
+            JSONArray(listOf(pingProfile)).toString(),
             settings.pingMode.code,
             1,
             (settings.pingTimeout * 1000).coerceAtLeast(3000),
@@ -174,7 +180,7 @@ internal fun RynetService.measurePing(l: Live, settings: Settings, chain: Boolea
             settings.pingUrl,
             tune,
         )
-    ).opt(l.profile)
+    ).opt(pingProfile)
 }.getOrNull()
 
 internal fun RynetService.syncProfilePing(sub: String, profile: String, ms: Int) {

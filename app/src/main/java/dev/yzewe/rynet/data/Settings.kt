@@ -713,7 +713,8 @@ data class Settings(
 
         fun change(ctx: Context, old: Settings, new: Settings) {
             save(ctx, new)
-            if (old.serviceDiffers(new) && VpnState.load(ctx).status == Status.On) {
+            val st = VpnState.load(ctx).status
+            if (old.serviceDiffers(new) && (st == Status.On || st == Status.Connecting)) {
                 runCatching { dev.yzewe.rynet.vpn.RynetService.applySettings(ctx) }
             }
             if (old.exitFlags && !new.exitFlags) Countries.clear(ctx)

@@ -87,7 +87,9 @@ internal fun RynetService.forWhitelists(s: Settings, sub: String, title: String?
 internal fun RynetService.autoDelay(s: Settings): Long? = s.autoInterval.takeIf { it > 0 }?.let { it * 60_000L }
 
 internal fun RynetService.autoPrepare(names: List<String>) {
-    if (synchronized(lock) { tun != null || handle != 0L }) Native.addHosts(resolveHosts(names, budgetMs = PING_HOSTS_MS).toString())
+    if (names.isEmpty()) return
+    val hosts = resolveHosts(names, budgetMs = PING_HOSTS_MS, preferCache = true)
+    if (hosts.length() > 0) runCatching { Native.addHosts(hosts.toString()) }
 }
 
 internal fun RynetService.autoService(): VpnService? = if (synchronized(lock) { tun != null || handle != 0L }) this else null

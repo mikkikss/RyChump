@@ -177,17 +177,28 @@ object AutoSelect {
         }
     }.getOrDefault(-1)
 
-    fun probe(network: Network?, home: List<String>, free: List<String>, timeout: Int = PROBE_MS, early: Boolean = false): List<Probe> {
+    fun probe(
+        network: Network?,
+        home: List<String>,
+        free: List<String>,
+        timeout: Int = PROBE_MS,
+        early: Boolean = false,
+        alive: () -> Boolean = { true }
+    ): List<Probe> {
         val all = home.map { it to true } + free.map { it to false }
-        if (all.isEmpty()) return emptyList()
+        if (all.isEmpty() || !alive()) return emptyList()
         val pool = Executors.newFixedThreadPool(all.size.coerceAtMost(8))
         return try {
             val done = java.util.concurrent.ExecutorCompletionService<Probe>(pool)
             all.forEach { (h, isHome) -> done.submit { Probe(h, probeOne(network, h, timeout, isHome), isHome) } }
             val got = ArrayList<Probe>()
-            val until = SystemClock.elapsedRealtime() + timeout * 2L + 1000
-            while (got.size < all.size) {
-                val p = runCatching { done.poll((until - SystemClock.elapsedRealtime()).coerceAtLeast(0), TimeUnit.MILLISECONDS)?.get() }.getOrNull() ?: break
+            val budget = if (early) timeout.toLong() + 1000L else timeout * 2L + 1000L
+            val until = SystemClock.elapsedRealtime() + budget
+            while (got.size < all.size && alive()) {
+                val left = (until - SystemClock.elapsedRealtime()).coerceAtLeast(0L)
+                if (left == 0L) break
+                val fut = runCatching { done.poll(minOf(150L, left), TimeUnit.MILLISECONDS) }.getOrNull() ?: continue
+                val p = runCatching { fut.get() }.getOrNull() ?: continue
                 got += p
                 if (early && !p.home && p.ok) return all.mapNotNull { (h, _) -> got.firstOrNull { it.host == h } }
             }

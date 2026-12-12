@@ -231,10 +231,25 @@ object WhitelistBypass {
         if (resolved.isEmpty()) return PickResult(configured.firstOrNull(), emptyList())
         if (resolved.size == 1 && quick) return PickResult(resolved[0].sel, emptyList())
 
-        val timeout = (settings.pingTimeout * 1000).coerceIn(3000, 8000)
+        val timeout = if (quick) {
+            (settings.pingTimeout * 1000).coerceIn(2500, 4000)
+        } else {
+            (settings.pingTimeout * 1000).coerceIn(3000, 8000)
+        }
         runCatching { prepare(resolved.flatMap { it.p.hosts }.distinct()) }
+        if (!alive()) return PickResult(current ?: resolved.first().sel, emptyList())
         CaRoots.ensure()
         val tune = Tune.json(ctx, settings, chain = false, exit = null, servers = false).toString()
+
+        val preparedBodies = HashMap<String, JSONObject>()
+        for (e in resolved) {
+            val prep = ChainConfigBuilder.prepareWlConfig(e.body, e.p.remarks)
+            if (prep != null && prep.profileName == ChainConfigBuilder.WL_PRIMARY_PROFILE) {
+                runCatching { JSONObject(prep.configJson).put("remarks", e.p.remarks) }.getOrNull()?.let {
+                    preparedBodies[e.key] = it
+                }
+            }
+        }
 
         fun <T> probeVia(
             entries: List<ResolvedEntry>,
@@ -244,17 +259,34 @@ object WhitelistBypass {
             read: (Any?) -> T
         ): Map<String, T> {
             if (entries.isEmpty() || !alive()) return emptyMap()
-            val bySub = entries.groupBy { it.sub.id }
-            val pool = Executors.newFixedThreadPool(bySub.size.coerceIn(1, 4))
+            val sanitizedEntries = entries.filter { it.key in preparedBodies }
+            val rawGroups = entries.filterNot { it.key in preparedBodies }.groupBy { it.sub.id }.values.toList()
+            val tasks = ArrayList<Pair<String, List<Pair<String, ResolvedEntry>>>>()
+            if (sanitizedEntries.isNotEmpty()) {
+                val arr = JSONArray()
+                val mapped = sanitizedEntries.mapIndexed { idx, entry ->
+                    val synName = "wl-cand-$idx"
+                    val copy = JSONObject(preparedBodies[entry.key]!!.toString()).put("remarks", synName)
+                    arr.put(copy)
+                    synName to entry
+                }
+                tasks += arr.toString() to mapped
+            }
+            for (group in rawGroups) {
+                tasks += group.first().body to group.map { it.p.remarks to it }
+            }
+            val pool = Executors.newFixedThreadPool(tasks.size.coerceIn(1, 4))
+            val waitMs = if (quick) probeTimeout.toLong() + 3000L else probeTimeout * 2L + 6000L
             return try {
-                val futures = bySub.values.map { group ->
+                val futures = tasks.map { (pingBody, group) ->
                     pool.submit<Map<String, T>> {
-                        val names = group.map { it.p.remarks }
+                        if (!alive()) return@submit emptyMap()
+                        val names = group.map { it.first }
                         val json = runCatching {
                             JSONObject(
                                 Native.ping(
                                     service,
-                                    group.first().body,
+                                    pingBody,
                                     JSONArray(names).toString(),
                                     PingMode.Proxy.code,
                                     names.size.coerceIn(1, settings.pingParallel.coerceAtLeast(1)),
@@ -266,11 +298,11 @@ object WhitelistBypass {
                             )
                         }.getOrNull()
                         if (json == null && lenient) return@submit emptyMap()
-                        group.associate { e -> e.key to read(json?.opt(e.p.remarks)) }
+                        group.associate { (pingName, e) -> e.key to read(json?.opt(pingName)) }
                     }
                 }
                 futures.flatMap { f ->
-                    runCatching { f.get(probeTimeout * 4L + 10_000, TimeUnit.MILLISECONDS) }.getOrNull()?.entries.orEmpty()
+                    runCatching { f.get(waitMs, TimeUnit.MILLISECONDS) }.getOrNull()?.entries.orEmpty()
                 }.associate { it.key to it.value }
             } finally {
                 pool.shutdownNow()
@@ -295,11 +327,11 @@ object WhitelistBypass {
         }
 
         val carryStatus = HashMap<String, AutoSelect.Carry>()
-        if (alive() && answering.size >= 2) {
+        if (!quick && alive() && answering.size >= 2) {
             val carryTimeout = timeout.coerceAtLeast(AutoSelect.CARRY_MS + 2000)
             val c1 = probeVia(topPool, AutoSelect.CARRY_URL, carryTimeout, lenient = true, AutoSelect::carryOf)
             carryStatus.putAll(c1)
-            if (!quick && alive()) {
+            if (alive()) {
                 val unknown = topPool.filter { carryStatus[it.key] == null || carryStatus[it.key] == AutoSelect.Carry.Unknown }
                 if (unknown.isNotEmpty()) {
                     val c2 = probeVia(unknown, AutoSelect.CARRY_ALT, carryTimeout, lenient = true, AutoSelect::carryOf)
@@ -356,36 +388,79 @@ object WhitelistBypass {
 
     fun isActive(ctx: Context): Boolean = load(ctx).active
 
+    internal fun isSafeChainRule(line: String): Boolean {
+        val trimmed = line.trim().removePrefix("-").trim()
+        if (trimmed.isEmpty()) return false
+        val parts = trimmed.split(',').map { it.trim() }
+        val kind = parts.firstOrNull()?.uppercase().orEmpty()
+        if (kind.isEmpty() || kind == "MATCH" || kind == "FINAL") return false
+        val value = parts.getOrNull(1).orEmpty()
+        if (value.isEmpty()) return false
+        return when (kind) {
+            "IP-CIDR", "IP-CIDR6" -> {
+                val prefix = value.substringAfter('/', "").toIntOrNull()
+                prefix == null || prefix > 0
+            }
+
+            "GEOIP" -> !value.equals("private", ignoreCase = true) && !value.startsWith("!")
+
+            "GEOSITE" -> !value.startsWith("!")
+
+            else -> true
+        }
+    }
+
     fun chainRules(settings: Settings, target: String = CHAIN_TAG): String {
         val out = LinkedHashSet<String>()
+        fun addSafe(line: String?) {
+            if (line != null && isSafeChainRule(line)) out.add(line)
+        }
         val setIds = settings.wlChainSetIds.toSet()
         for (set in settings.sets) {
             if (set.id in setIds) {
-                out.addAll(set.mihomoForced(target))
+                for (line in set.mihomoForced(target)) addSafe(line)
             }
         }
         val ruleKeys = settings.wlChainRuleKeys.toSet()
         for (rule in settings.rules) {
             if (rule.wlKey() in ruleKeys) {
-                rule.mihomoForced(target)?.let { out.add(it) }
+                addSafe(rule.mihomoForced(target))
             }
         }
         if (settings.wlChainSmartRu) {
             for (entry in ModeRules.smart()) {
                 if (entry.action != RuleAction.Direct) continue
                 when (entry.kind) {
-                    ModeEntry.Kind.GeoSite -> out.add("GEOSITE,${entry.value},$target")
-                    ModeEntry.Kind.Suffix -> out.add("DOMAIN-SUFFIX,${entry.value},$target")
-                    ModeEntry.Kind.Full -> out.add("DOMAIN,${entry.value},$target")
-                    ModeEntry.Kind.Keyword -> out.add("DOMAIN-KEYWORD,${entry.value},$target")
-                    ModeEntry.Kind.Regex -> out.add("DOMAIN-REGEX,${entry.value},$target")
-                    ModeEntry.Kind.GeoIp -> if (entry.value != "private") out.add("GEOIP,${entry.value},$target,no-resolve")
-                    ModeEntry.Kind.Cidr -> out.add("IP-CIDR,${entry.value},$target,no-resolve")
+                    ModeEntry.Kind.GeoSite -> addSafe("GEOSITE,${entry.value},$target")
+                    ModeEntry.Kind.Suffix -> addSafe("DOMAIN-SUFFIX,${entry.value},$target")
+                    ModeEntry.Kind.Full -> addSafe("DOMAIN,${entry.value},$target")
+                    ModeEntry.Kind.Keyword -> addSafe("DOMAIN-KEYWORD,${entry.value},$target")
+                    ModeEntry.Kind.Regex -> addSafe("DOMAIN-REGEX,${entry.value},$target")
+                    ModeEntry.Kind.GeoIp -> if (entry.value != "private") addSafe("GEOIP,${entry.value},$target,no-resolve")
+                    ModeEntry.Kind.Cidr -> addSafe("IP-CIDR,${entry.value},$target,no-resolve")
                     ModeEntry.Kind.App, ModeEntry.Kind.Protocol -> {}
                 }
             }
         }
         return out.joinToString("\n")
+    }
+
+    private fun validateChainConfig(validationJson: String): String? {
+        return try {
+            val arr = JSONArray(Native.describe(validationJson))
+            val first = arr.optJSONObject(0) ?: return tr("Ядро не распознало конфиг цепочки", "Core could not parse chain config")
+            if (first.optBoolean("supported", false)) {
+                null
+            } else {
+                first.optString("reason")
+                    .takeIf { it.isNotBlank() }
+                    ?: tr("Сервер цепочки несовместим с обходом БС", "Chain server is incompatible with whitelist bypass")
+            }
+        } catch (_: UnsatisfiedLinkError) {
+            null
+        } catch (e: Throwable) {
+            e.message?.takeIf { it.isNotBlank() } ?: e.toString()
+        }
     }
 
     fun buildChain(ctx: Context, settings: Settings, wlSel: Selection): ChainConfigBuilder.Result {
@@ -420,24 +495,41 @@ object WhitelistBypass {
             )
         }
 
-        val wlOutbound = ChainConfigBuilder.extractOutboundJson(wlBody, wlSel.profile)
+        val wlPings = runCatching { Pings.forSub(ctx, wlSel.sub).results }.getOrDefault(emptyMap())
+        val ruPings = runCatching { Pings.forSub(ctx, ruSel.sub).results }.getOrDefault(emptyMap())
+        val wlEndpoint = ChainConfigBuilder.extractOutboundAndAux(wlBody, wlSel.profile, wlPings, hopPrefix = "wl-hop-")
             ?: return ChainConfigBuilder.Result.Error(
                 tr("Не удалось разобрать конфиг сервера обхода БС", "Could not parse whitelist bypass server config")
             )
-        val ruOutbound = ChainConfigBuilder.extractOutboundJson(ruBody, ruSel.profile)
+        val ruEndpoint = ChainConfigBuilder.extractOutboundAndAux(ruBody, ruSel.profile, ruPings, hopPrefix = "ru-hop-")
             ?: return ChainConfigBuilder.Result.Error(
                 tr("Не удалось разобрать конфиг сервера цепочки", "Could not parse chain server config")
             )
-        val wlDialer = wlOutbound.optJSONObject("streamSettings")?.optJSONObject("sockopt")?.optString("dialerProxy").orEmpty()
-        val wlAux = if (wlDialer.isNotEmpty()) ChainConfigBuilder.extractAuxOutbounds(wlBody, wlSel.profile, wlDialer) else emptyList()
 
-        val composed = ChainConfigBuilder.composeXrayConfig(wlOutbound, ruOutbound, wlAux, CHAIN_PROFILE)
+        val composed = ChainConfigBuilder.composeXrayConfig(
+            wlOutbound = wlEndpoint.outbound,
+            ruOutbound = ruEndpoint.outbound,
+            wlAuxOutbounds = wlEndpoint.auxOutbounds,
+            profileName = CHAIN_PROFILE,
+            ruAuxOutbounds = ruEndpoint.auxOutbounds,
+            pinTag = CHAIN_TAG
+        )
         return when (composed) {
-            is ChainConfigBuilder.Result.Ok -> composed.copy(
-                userRules = rules,
-                chainServer = ruSel,
-                chainProfile = ruProfile
-            )
+            is ChainConfigBuilder.Result.Ok -> {
+                val err = validateChainConfig(composed.validationConfigJson)
+                if (err != null) {
+                    ChainConfigBuilder.Result.Error(
+                        tr("Цепочка РФ несовместима: $err", "RU chain incompatible: $err")
+                    )
+                } else {
+                    composed.copy(
+                        userRules = rules,
+                        chainServer = ruSel,
+                        chainProfile = ruProfile
+                    )
+                }
+            }
+
             else -> composed
         }
     }
@@ -447,15 +539,17 @@ object WhitelistBypass {
         settings: Settings,
         network: Network?,
         quick: Boolean = false,
-        confirmWhitelist: Boolean = false
+        confirmWhitelist: Boolean = false,
+        alive: () -> Boolean = { true }
     ): Triple<NetMode, List<Probe>, String> {
         val netName = AutoSelect.network(ctx, network)
         val homeHosts = AutoSelect.hosts(settings.wlHome)
         val freeHosts = AutoSelect.hosts(settings.wlFree)
-        var probes = AutoSelect.probe(network, homeHosts, freeHosts, early = quick)
+        val timeout = if (quick) 2500 else 3500
+        var probes = AutoSelect.probe(network, homeHosts, freeHosts, timeout = timeout, early = quick, alive = alive)
         var mode = AutoSelect.classify(probes)
-        if (confirmWhitelist && mode == NetMode.Whitelist) {
-            val again = AutoSelect.probe(network, emptyList(), freeHosts)
+        if (confirmWhitelist && mode == NetMode.Whitelist && alive()) {
+            val again = AutoSelect.probe(network, emptyList(), freeHosts, timeout = 3500, alive = alive)
             if (again.any { it.ok }) {
                 probes = probes.filter { it.home } + again
                 mode = NetMode.Free

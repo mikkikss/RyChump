@@ -39,10 +39,26 @@ internal fun RynetService.wlDelay(s: Settings): Long? {
     return if (want) s.wlInterval.coerceIn(1, 60) * 60_000L else null
 }
 
-internal fun RynetService.wlResolveOnConnect(requested: Selection, gen: Int): Pair<Selection, Boolean> {
+internal fun RynetService.wlResolveOnConnect(requested: Selection, gen: Int, retry: Int = 0): Pair<Selection, Boolean> {
     val s = Settings.load(this)
-    val prev = WhitelistBypass.load(this)
+    var prev = WhitelistBypass.load(this)
     val pool = s.wlServerList()
+
+    // If the service is starting fresh (live == null && retry == 0), a persisted prev.active == true
+    // is leftover state from a killed/crashed process. Clear it so Auto mode probes fresh instead
+    // of blindly keeping stale WL state (e.g. after switching back to open Wi-Fi).
+    if (live == null && retry == 0 && prev.active) {
+        val cleared = prev.copy(
+            active = false,
+            running = false,
+            chainActive = false,
+            chainError = null,
+            activeServer = null,
+            activeChainServer = null
+        )
+        WhitelistBypass.publish(this, cleared)
+        prev = cleared
+    }
 
     if (prev.active) {
         if (!s.wlEnabled || pool.isEmpty()) {
@@ -61,8 +77,10 @@ internal fun RynetService.wlResolveOnConnect(requested: Selection, gen: Int): Pa
                     activeChainServer = null
                 )
             )
-            Subs.select(this, restored)
-            VpnState.publish(this, VpnState(Status.Connecting, restored.profile))
+            if (gen == generation) {
+                Subs.select(this, restored)
+                VpnState.publish(this, VpnState(Status.Connecting, restored.profile))
+            }
             return restored to false
         }
         val keep = prev.activeServer?.takeIf { it in pool }
@@ -77,6 +95,7 @@ internal fun RynetService.wlResolveOnConnect(requested: Selection, gen: Int): Pa
             quick = true,
             alive = { gen == generation }
         )
+        if (gen != generation) return requested to false
         val chosen = pick.chosen ?: pool.first()
         WhitelistBypass.publish(
             this,
@@ -107,8 +126,13 @@ internal fun RynetService.wlResolveOnConnect(requested: Selection, gen: Int): Pa
             quick = true,
             alive = { gen == generation }
         )
+        if (gen != generation) {
+            if (pool.size > 1) WhitelistBypass.publish(this, prev.copy(running = false))
+            return requested to false
+        }
         val chosen = picked.chosen ?: pool.first()
-        wlSnapshotActivate(s, prev, chosen, requested, emptyList(), picked.candidates, netName, now)
+        val saved = if (requested in pool) prev.savedServer?.takeIf { it !in pool } ?: requested else requested
+        wlSnapshotActivate(s, prev, chosen, saved, emptyList(), picked.candidates, netName, now)
         if (gen == generation) {
             Subs.select(this, chosen)
             VpnState.publish(this, VpnState(Status.Connecting, chosen.profile))
@@ -119,7 +143,14 @@ internal fun RynetService.wlResolveOnConnect(requested: Selection, gen: Int): Pa
     if (live == null && SystemClock.elapsedRealtime() >= wlHoldUntil) {
         WhitelistBypass.publish(this, prev.copy(running = true))
         val (mode, probes, netName) = runCatching {
-            WhitelistBypass.probeNetwork(this, s, underlying(), quick = true, confirmWhitelist = false)
+            WhitelistBypass.probeNetwork(
+                this,
+                s,
+                underlying(),
+                quick = true,
+                confirmWhitelist = false,
+                alive = { gen == generation }
+            )
         }.getOrElse {
             WhitelistBypass.publish(this, prev.copy(running = false))
             return requested to false
@@ -139,6 +170,10 @@ internal fun RynetService.wlResolveOnConnect(requested: Selection, gen: Int): Pa
                 quick = true,
                 alive = { gen == generation }
             )
+            if (gen != generation) {
+                WhitelistBypass.publish(this, prev.copy(running = false))
+                return requested to false
+            }
             val chosen = picked.chosen ?: pool.first()
             wlSnapshotActivate(s, prev, chosen, requested, probes, picked.candidates, netName, now, delay)
             if (gen == generation) {
@@ -403,7 +438,8 @@ private fun RynetService.wlRun(l: Live, gen: Int, why: WlWhy) {
         s,
         underlying(),
         quick = false,
-        confirmWhitelist = !prev.active
+        confirmWhitelist = !prev.active,
+        alive = { gen == generation }
     )
     trimSoon()
     if (gen != generation) return

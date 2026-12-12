@@ -343,14 +343,21 @@ private fun chainRulesSummary(s: Settings): String {
         if (rulesCount > 0) add(plural(rulesCount, "правило", "правила", "правил", "rule"))
     }
     return if (parts.isEmpty()) {
-        tr(
-            "Не выбраны — выберите наборы или правила из «Правил маршрутизации»",
-            "None selected — pick RuleSets or rules from Routing Rules"
-        )
+        if (s.wlChainServer() != null) {
+            tr(
+                "Не выбраны — цепочка РФ не активна, пока не выбраны правила",
+                "None selected — RU chain stays inactive until rules are picked"
+            )
+        } else {
+            tr(
+                "Не выбраны — выберите наборы или правила из «Правил маршрутизации»",
+                "None selected — pick RuleSets or rules from Routing Rules"
+            )
+        }
     } else {
         parts.joinToString(" · ") + "\n" + tr(
-            "Пойдёт через цепочку «БС → РФ»",
-            "Routed via chain \"WL → RU\""
+            "Только эти правила пойдут через «БС → РФ», остальное — через БС",
+            "Only these rules go via \"WL → RU\"; everything else uses WL"
         )
     }
 }

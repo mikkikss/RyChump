@@ -431,7 +431,8 @@ internal fun App(s: UiState, only: Screen? = null) {
     }
     var geoEpoch by remember { mutableIntStateOf(0) }
     var geoBusy by remember { mutableStateOf(false) }
-    val geoWarn = remember(s.settings.routing, geoEpoch) { GeoWarn.needed(ctx, s.settings.routing) }
+    val needWlGeo = s.settings.wlEnabled && s.settings.wlChainSmartRu
+    val geoWarn = remember(s.settings.routing, needWlGeo, geoEpoch) { GeoWarn.needed(ctx, s.settings.routing, needWlGeo) }
     val geoDownload = {
         if (!geoBusy) {
             geoBusy = true
@@ -443,7 +444,7 @@ internal fun App(s: UiState, only: Screen? = null) {
             }
         }
     }
-    LaunchedEffect(s.settings.routing) { if (GeoWarn.needed(ctx, s.settings.routing)) geoDownload() }
+    LaunchedEffect(s.settings.routing, needWlGeo) { if (GeoWarn.needed(ctx, s.settings.routing, needWlGeo)) geoDownload() }
     val resumed = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle.currentStateAsState()
     val livePing = s.vpn.status == Status.On && s.screen == Screen.Home && resumed.value.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)
     LaunchedEffect(livePing) {

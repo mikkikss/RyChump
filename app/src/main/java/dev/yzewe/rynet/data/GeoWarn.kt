@@ -6,11 +6,11 @@ import java.io.File
 object GeoWarn {
     private val FILES = listOf("geosite-category-ru.list", "geoip-ru.list")
 
-    fun needed(mode: RoutingMode, present: Set<String>): Boolean = mode == RoutingMode.Smart && !present.containsAll(FILES)
+    fun needed(mode: RoutingMode, present: Set<String>, wlSmartRu: Boolean = false): Boolean = (mode == RoutingMode.Smart || wlSmartRu) && !present.containsAll(FILES)
 
-    fun needed(ctx: Context, mode: RoutingMode): Boolean {
+    fun needed(ctx: Context, mode: RoutingMode, wlSmartRu: Boolean = false): Boolean {
         val dir = Geo.dir(ctx)
-        return needed(mode, FILES.filter { File(dir, it).length() > 0 }.toSet())
+        return needed(mode, FILES.filter { File(dir, it).length() > 0 }.toSet(), wlSmartRu)
     }
 
     fun download(ctx: Context): Boolean {
