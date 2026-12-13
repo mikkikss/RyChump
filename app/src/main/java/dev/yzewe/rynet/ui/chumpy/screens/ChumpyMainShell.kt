@@ -220,17 +220,22 @@ fun ChumpyMainShell(
     val behindBar = rememberGraphicsLayer()
     var externalEffectEpoch by remember { mutableIntStateOf(0) }
     var lastTapTriggerMs by remember { mutableLongStateOf(0L) }
+    var tapInitiatedConnect by remember { mutableStateOf(false) }
     var prevVpnStatus by remember { mutableStateOf(homeState.vpn.status) }
     LaunchedEffect(homeState.vpn.status, onHome, uiSettings.connectAnimationStyle) {
         val current = homeState.vpn.status
-        if (current == Status.On && (prevVpnStatus == Status.Off || prevVpnStatus == Status.Connecting)) {
+        if (current == Status.Off || current == Status.Error) {
+            tapInitiatedConnect = false
+        } else if (current == Status.On && (prevVpnStatus == Status.Off || prevVpnStatus == Status.Connecting)) {
             if (
                 onHome &&
                 uiSettings.connectAnimationStyle != ConnectAnimationStyle.NONE &&
-                System.currentTimeMillis() - lastTapTriggerMs > 2_500L
+                !tapInitiatedConnect &&
+                System.currentTimeMillis() - lastTapTriggerMs > 10_000L
             ) {
                 externalEffectEpoch++
             }
+            tapInitiatedConnect = false
         }
         prevVpnStatus = current
     }
@@ -246,7 +251,10 @@ fun ChumpyMainShell(
             style = uiSettings.connectAnimationStyle,
             externalTriggerKey = externalEffectEpoch,
             externalOriginFraction = Offset(0.5f, 0.8f),
-            onTriggered = { lastTapTriggerMs = System.currentTimeMillis() },
+            onTriggered = {
+                lastTapTriggerMs = System.currentTimeMillis()
+                tapInitiatedConnect = true
+            },
             modifier = Modifier.fillMaxSize(),
         ) {
             Box(Modifier.fillMaxSize()) {

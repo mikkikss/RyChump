@@ -10,12 +10,8 @@ import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateDpAsState
-import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.border
@@ -44,14 +40,17 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.State
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableDoubleStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
@@ -80,16 +79,92 @@ import dev.yzewe.rynet.R
 import dev.yzewe.rynet.data.Status
 import dev.yzewe.rynet.ui.chumpy.data.ConnectAnimationStyle
 import dev.yzewe.rynet.ui.chumpy.data.ConnectButtonStyle
+import dev.yzewe.rynet.ui.chumpy.theme.LocalUiSettings
 import dev.yzewe.rynet.ui.chumpy.wallpapers.LocalPageOnStage
 import dev.yzewe.rynet.ui.chumpy.wallpapers.withSurfaceOpacity
 import kotlin.math.PI
+import kotlin.math.abs
 import kotlin.math.cos
+import kotlin.math.exp
 import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.pow
 import kotlin.math.sin
 import kotlin.random.Random
+
+private const val TAU_DOUBLE = 2.0 * PI
+private const val CONTINUOUS_STOP_EPS = 0.004
+
+private class ContinuousSpeedHolder(var value: Double = 0.0)
+
+internal fun advanceContinuousPhase(
+    phase: Double,
+    speed: Double,
+    targetSpeed: Double,
+    dtSeconds: Double,
+    damping: Double,
+): Pair<Double, Double> {
+    val clampedDt = dtSeconds.coerceIn(0.0, 0.05)
+    val blend = 1.0 - exp(-clampedDt * damping)
+    val nextSpeed = speed + (targetSpeed - speed) * blend
+    val nextPhase = phase + clampedDt * nextSpeed
+    return nextPhase to nextSpeed
+}
+
+@Composable
+internal fun rememberContinuousPhase(
+    running: Boolean,
+    targetSpeed: Float,
+    onStage: Boolean = true,
+    initialPhase: Double = 0.0,
+    damping: Float = 4.5f,
+): State<Double> {
+    val slow = LocalUiSettings.current.slowAnimations
+    val phase = remember { mutableDoubleStateOf(initialPhase) }
+    val speed = remember { ContinuousSpeedHolder() }
+    val effectiveTarget = if (running) {
+        targetSpeed.toDouble() * (if (slow) 0.55 else 1.0)
+    } else {
+        0.0
+    }
+    val latestTarget by rememberUpdatedState(effectiveTarget)
+    val latestDamping by rememberUpdatedState(damping.toDouble())
+
+    LaunchedEffect(running, onStage) {
+        if (!onStage) {
+            speed.value = 0.0
+            return@LaunchedEffect
+        }
+        if (!running && abs(speed.value) <= CONTINUOUS_STOP_EPS) {
+            speed.value = 0.0
+            return@LaunchedEffect
+        }
+        var lastNs = 0L
+        while (true) {
+            withFrameNanos { nowNs ->
+                if (lastNs != 0L) {
+                    val dt = (nowNs - lastNs) / 1_000_000_000.0
+                    val (nextPhase, nextSpeed) = advanceContinuousPhase(
+                        phase = phase.doubleValue,
+                        speed = speed.value,
+                        targetSpeed = latestTarget,
+                        dtSeconds = dt,
+                        damping = latestDamping,
+                    )
+                    speed.value = nextSpeed
+                    phase.doubleValue = nextPhase
+                }
+                lastNs = nowNs
+            }
+            if (!running && abs(latestTarget) < 1e-4 && abs(speed.value) <= CONTINUOUS_STOP_EPS) {
+                speed.value = 0.0
+                break
+            }
+        }
+    }
+    return phase
+}
 
 val LocalConnectEffectTrigger = compositionLocalOf<((Offset) -> Unit)?> { null }
 
@@ -824,19 +899,21 @@ private fun ConnectCookieFlowerButton(
     )
 
     val onStage = LocalPageOnStage.current
-    val spinning by remember(onStage, active) { derivedStateOf { onStage && active } }
-    val inf = if (spinning) rememberInfiniteTransition(label = "cookie orb rot") else null
-    val rotSpin = inf?.animateFloat(
-        initialValue = 0f,
-        targetValue = 360f,
-        animationSpec = infiniteRepeatable(tween(if (connecting) 4500 else 16000, easing = LinearEasing)),
-        label = "cookie outer rot",
+    val phaseState = rememberContinuousPhase(
+        running = active,
+        targetSpeed = if (connecting) 2.8f else 1.0f,
+        onStage = onStage,
+        damping = 4.5f,
     )
-    val blobWave = inf?.animateFloat(
-        initialValue = 0f,
-        targetValue = (2.0 * PI).toFloat(),
-        animationSpec = infiniteRepeatable(tween(if (connecting) 2400 else 5200, easing = LinearEasing)),
-        label = "cookie inner wave",
+    val haloAlpha by animateFloatAsState(
+        targetValue = if (up) 0.16f else if (connecting) 0.12f else 0.08f,
+        animationSpec = motion.defaultEffectsSpec(),
+        label = "cookie halo alpha",
+    )
+    val connectingArcAlpha by animateFloatAsState(
+        targetValue = if (connecting) 1f else 0f,
+        animationSpec = motion.defaultEffectsSpec(),
+        label = "cookie connecting arc alpha",
     )
 
     val path = remember { Path() }
@@ -864,19 +941,22 @@ private fun ConnectCookieFlowerButton(
         ) {
             Canvas(Modifier.fillMaxSize()) {
                 val minDim = min(size.width, size.height)
-                val rot = rotSpin?.value ?: 18f
-                val wavePhase = blobWave?.value ?: 0f
+                val phase = phaseState.value
+                val rot = ((18.0 + phase * 22.5) % 360.0).toFloat()
+                val arcRot = ((phase * 140.0) % 360.0).toFloat()
+                val w1 = ((phase * 1.22) % TAU_DOUBLE).toFloat()
+                val w2 = ((phase * 1.59) % TAU_DOUBLE).toFloat()
 
                 // Subtle outer halo ring
                 drawCircle(
-                    color = colors.primary.copy(alpha = if (up) 0.14f else 0.08f),
+                    color = colors.primary.copy(alpha = haloAlpha),
                     radius = minDim * 0.485f,
                     style = Stroke(width = 1.5.dp.toPx()),
                 )
-                if (connecting) {
+                if (connectingArcAlpha > 0.01f) {
                     drawArc(
-                        color = colors.primary,
-                        startAngle = rot,
+                        color = colors.primary.copy(alpha = connectingArcAlpha),
+                        startAngle = arcRot,
                         sweepAngle = 95f,
                         useCenter = false,
                         topLeft = Offset(minDim * 0.02f, minDim * 0.02f),
@@ -915,7 +995,7 @@ private fun ConnectCookieFlowerButton(
                 val samples = 64
                 for (s in 0 until samples) {
                     val theta = (s / samples.toFloat()) * (2f * PI.toFloat())
-                    val wobble = 0.13f * sin(5f * theta + wavePhase) + 0.075f * cos(3f * theta - 1.3f * wavePhase)
+                    val wobble = 0.13f * sin(5f * theta + w1) + 0.075f * cos(3f * theta - w2)
                     val r = innerR * (1f + blobAmp * wobble)
                     val x = center.x + cos(theta) * r
                     val y = center.y + sin(theta) * r
@@ -988,19 +1068,26 @@ private fun ConnectQuantumCoreButton(
     )
 
     val onStage = LocalPageOnStage.current
-    val animateOrbits by remember(onStage, active) { derivedStateOf { onStage && active } }
-    val inf = if (animateOrbits) rememberInfiniteTransition(label = "quantum core orbits") else null
-    val orbitSpin = inf?.animateFloat(
-        initialValue = 0f,
-        targetValue = 360f,
-        animationSpec = infiniteRepeatable(tween(if (connecting) 6500 else 18000, easing = LinearEasing)),
-        label = "quantum orbit spin",
+    val phaseState = rememberContinuousPhase(
+        running = active,
+        targetSpeed = if (connecting) 2.25f else 1.0f,
+        onStage = onStage,
+        damping = 4.5f,
     )
-    val cometPhase = inf?.animateFloat(
-        initialValue = 0f,
-        targetValue = (2.0 * PI).toFloat(),
-        animationSpec = infiniteRepeatable(tween(if (connecting) 1600 else 3400, easing = LinearEasing)),
-        label = "quantum comet phase",
+    val cometAlpha by animateFloatAsState(
+        targetValue = if (active) 1f else 0f,
+        animationSpec = motion.defaultEffectsSpec(),
+        label = "quantum comet alpha",
+    )
+    val ringAlpha by animateFloatAsState(
+        targetValue = if (active) 0.54f else 0.28f,
+        animationSpec = motion.defaultEffectsSpec(),
+        label = "quantum ring alpha",
+    )
+    val ringWidthDp by animateDpAsState(
+        targetValue = if (active) 2.2.dp else 1.5.dp,
+        animationSpec = motion.defaultEffectsSpec(),
+        label = "quantum ring width",
     )
 
     val orbitPalette = remember(colors.primary, colors.tertiary, colors.secondary) {
@@ -1035,8 +1122,7 @@ private fun ConnectQuantumCoreButton(
                 val minDim = size.minDimension
                 val rx = minDim * 0.405f
                 val ry = minDim * 0.175f
-                val globalRot = orbitSpin?.value ?: 0f
-                val phase = cometPhase?.value ?: 0.5f
+                val phase = phaseState.value
 
                 // Outer radial core aura
                 drawCircle(
@@ -1052,33 +1138,37 @@ private fun ConnectQuantumCoreButton(
                     radius = minDim * 0.49f,
                 )
 
-                val tilts = floatArrayOf(0f, 60f, 120f)
-                val speeds = floatArrayOf(1f, -1.2f, 1.35f)
-                val ringWidth = (if (active) 2.2.dp else 1.5.dp).toPx()
+                val tilts = doubleArrayOf(0.0, 60.0, 120.0)
+                val orbitDegPerSec = doubleArrayOf(11.0, -8.0, 11.0)
+                val cometRadPerSec = doubleArrayOf(1.85, -2.22, 2.50)
+                val trailDirs = floatArrayOf(1f, -1.2f, 1.35f)
+                val ringWidth = ringWidthDp.toPx()
 
                 for (i in tilts.indices) {
                     val col = orbitPalette[i]
-                    val tiltDeg = tilts[i] + globalRot * (if (i % 2 == 0) 0.55f else -0.4f)
+                    val tiltDeg = ((tilts[i] + phase * orbitDegPerSec[i]) % 360.0).toFloat()
                     val topLeft = Offset(center.x - rx, center.y - ry)
                     val ovalSize = Size(rx * 2f, ry * 2f)
 
                     withTransform({ rotate(degrees = tiltDeg, pivot = center) }) {
                         drawOval(
-                            color = col.copy(alpha = (if (active) 0.52f else 0.28f)),
+                            color = col.copy(alpha = ringAlpha),
                             topLeft = topLeft,
                             size = ovalSize,
                             style = Stroke(width = ringWidth),
                         )
 
-                        if (active) {
-                            val headAngle = phase * speeds[i] + i * 2.094f
+                        if (cometAlpha > 0.01f) {
+                            val headAngle = ((0.5 + i * 2.094 + phase * cometRadPerSec[i]) % TAU_DOUBLE).toFloat()
                             for (t in 5 downTo 0) {
-                                val angle = headAngle - t * 0.15f * speeds[i]
+                                val angle = headAngle - t * 0.15f * trailDirs[i]
                                 val px = center.x + rx * cos(angle)
                                 val py = center.y + ry * sin(angle)
                                 val decay = (6 - t) / 6f
                                 drawCircle(
-                                    color = (if (t == 0) Color.White else col).copy(alpha = decay * decay * 0.92f),
+                                    color = (if (t == 0) Color.White else col).copy(
+                                        alpha = decay * decay * 0.92f * cometAlpha,
+                                    ),
                                     radius = (if (t == 0) 4.2.dp else (3.0f * decay).dp).toPx(),
                                     center = Offset(px, py),
                                 )
@@ -1141,18 +1231,48 @@ private fun ConnectPowerRingButton(
     )
 
     val onStage = LocalPageOnStage.current
-    val inf = if (onStage && (up || connecting)) rememberInfiniteTransition(label = "power ring pulse") else null
-    val pulse = inf?.animateFloat(
-        initialValue = 0f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(tween(2000, easing = FastOutSlowInEasing), RepeatMode.Reverse),
-        label = "ring breathe",
+    val active = up || connecting
+    val arcPhaseState = rememberContinuousPhase(
+        running = active,
+        targetSpeed = if (connecting) 3.8f else 1.0f,
+        onStage = onStage,
+        damping = 4.5f,
     )
-    val sweepAngle = inf?.animateFloat(
-        initialValue = 0f,
-        targetValue = 360f,
-        animationSpec = infiniteRepeatable(tween(if (connecting) 1200 else 6000, easing = LinearEasing)),
-        label = "ring sweep",
+    val breathClockState = rememberContinuousPhase(
+        running = active,
+        targetSpeed = if (connecting) 1.5f else 1.0f,
+        onStage = onStage,
+        damping = 4.5f,
+    )
+    val breathAmp by animateFloatAsState(
+        targetValue = if (up) 1f else if (connecting) 0.65f else 0f,
+        animationSpec = motion.defaultEffectsSpec(),
+        label = "ring breath amp",
+    )
+    val outerBaseAlpha by animateFloatAsState(
+        targetValue = if (up) 0.18f else 0.08f,
+        animationSpec = motion.defaultEffectsSpec(),
+        label = "ring outer alpha",
+    )
+    val innerRingAlpha by animateFloatAsState(
+        targetValue = if (up) 0.34f else 0.14f,
+        animationSpec = motion.defaultEffectsSpec(),
+        label = "ring inner alpha",
+    )
+    val arcAlpha by animateFloatAsState(
+        targetValue = if (active) 1f else 0f,
+        animationSpec = motion.defaultEffectsSpec(),
+        label = "ring arc alpha",
+    )
+    val arcSweep by animateFloatAsState(
+        targetValue = if (connecting) 110f else 72f,
+        animationSpec = motion.defaultSpatialSpec(),
+        label = "ring arc sweep",
+    )
+    val arcColor by animateColorAsState(
+        targetValue = if (connecting) colors.tertiary else colors.primary,
+        animationSpec = motion.defaultEffectsSpec(),
+        label = "ring arc color",
     )
 
     Surface(
@@ -1176,23 +1296,24 @@ private fun ConnectPowerRingButton(
         ) {
             Canvas(Modifier.fillMaxSize()) {
                 val r = size.minDimension / 2f
-                val breathe = pulse?.value ?: 0f
+                val breathClock = breathClockState.value
+                val breathe = ((0.5 - 0.5 * cos((breathClock * (PI / 2.0)) % TAU_DOUBLE)).toFloat()) * breathAmp
                 drawCircle(
-                    color = colors.primary.copy(alpha = if (up) 0.18f + 0.14f * breathe else 0.08f),
+                    color = colors.primary.copy(alpha = outerBaseAlpha + 0.14f * breathe),
                     radius = r * (0.90f + 0.06f * breathe),
                     style = Stroke(width = 2.dp.toPx()),
                 )
                 drawCircle(
-                    color = colors.primary.copy(alpha = if (up) 0.34f else 0.14f),
+                    color = colors.primary.copy(alpha = innerRingAlpha),
                     radius = r * 0.76f,
                     style = Stroke(width = 2.5.dp.toPx()),
                 )
-                if (up || connecting) {
-                    val deg = sweepAngle?.value ?: 0f
+                if (arcAlpha > 0.01f) {
+                    val deg = ((arcPhaseState.value * 60.0) % 360.0).toFloat()
                     drawArc(
-                        color = if (connecting) colors.tertiary else colors.primary,
+                        color = arcColor.copy(alpha = arcAlpha),
                         startAngle = deg,
-                        sweepAngle = if (connecting) 110f else 70f,
+                        sweepAngle = arcSweep,
                         useCenter = false,
                         topLeft = Offset(size.width * 0.12f, size.height * 0.12f),
                         size = Size(size.width * 0.76f, size.height * 0.76f),
@@ -1322,17 +1443,13 @@ fun WavyConnectBar(
         label = "fill",
     )
     val onStage = LocalPageOnStage.current
-    val waving by remember(onStage) { derivedStateOf { onStage && fill > 0.001f } }
-    val phase = if (waving) {
-        rememberInfiniteTransition(label = "wave").animateFloat(
-            initialValue = 0f,
-            targetValue = 1f,
-            animationSpec = infiniteRepeatable(tween(1600, easing = LinearEasing)),
-            label = "wave phase",
-        )
-    } else {
-        null
-    }
+    val wavePhaseState = rememberContinuousPhase(
+        running = active || connecting,
+        targetSpeed = if (connecting) 1.45f else 1.0f,
+        onStage = onStage,
+        damping = 4.5f,
+    )
+    val wavePathBuf = remember { Path() }
 
     Canvas(modifier) {
         val widthPx = size.width
@@ -1340,20 +1457,20 @@ fun WavyConnectBar(
         val strokePx = stroke.toPx()
         val amplitudePx = amplitude.toPx()
         val wavelengthPx = wavelength.toPx()
-        val phasePx = (phase?.value ?: 0f) * wavelengthPx
+        val phasePx = (((wavePhaseState.value / 1.6) % 1.0).toFloat()) * wavelengthPx
 
         fun wavePath(x0: Float, x1: Float, amp: Float): Path {
-            val path = Path()
+            wavePathBuf.rewind()
             var x = x0
             var y = centerY + amp * sin(2.0 * PI * (x + phasePx) / wavelengthPx).toFloat()
-            path.moveTo(x, y)
+            wavePathBuf.moveTo(x, y)
             val step = wavelengthPx / 16f
             while (x < x1) {
                 x = min(x + step, x1)
                 y = centerY + amp * sin(2.0 * PI * (x + phasePx) / wavelengthPx).toFloat()
-                path.lineTo(x, y)
+                wavePathBuf.lineTo(x, y)
             }
-            return path
+            return wavePathBuf
         }
 
         val wavyStroke = Stroke(width = strokePx, cap = StrokeCap.Round)

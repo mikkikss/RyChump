@@ -1,17 +1,11 @@
 package dev.yzewe.rynet.ui.chumpy.components
 
-import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.MaterialShapes
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.State
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
@@ -24,6 +18,7 @@ import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.graphics.shapes.Morph
 import androidx.graphics.shapes.MutableCubic
+import dev.yzewe.rynet.ui.chumpy.wallpapers.LocalPageOnStage
 import kotlin.random.Random
 
 private val CookieMorph = Morph(MaterialShapes.Circle, MaterialShapes.Cookie9Sided)
@@ -39,25 +34,20 @@ fun CookieBackdrop(selected: Boolean, color: Color, animated: Boolean) {
     )
     val shaped by remember { derivedStateOf { progress > 0.001f } }
     val restingAngle = remember { Random.nextFloat() * 360f }
-    val spinAngle: State<Float>? = if (animated && (selected || shaped)) {
-        val spin = rememberInfiniteTransition(label = "cookie spin")
-        spin.animateFloat(
-            initialValue = 0f,
-            targetValue = 360f,
-            animationSpec = infiniteRepeatable(
-                tween(durationMillis = COOKIE_SPIN_MILLIS, easing = LinearEasing),
-            ),
-            label = "cookie spin angle",
-        )
-    } else {
-        null
-    }
+    val onStage = LocalPageOnStage.current
+    val spinAngleState = rememberContinuousPhase(
+        running = animated && (selected || shaped),
+        targetSpeed = COOKIE_SPIN_DEG_PER_SEC,
+        onStage = onStage,
+        initialPhase = restingAngle.toDouble(),
+        damping = 4.5f,
+    )
     val path = remember { Path() }
     val cubic = remember { MutableCubic() }
     Box(
         Modifier
             .fillMaxSize()
-            .graphicsLayer { rotationZ = (spinAngle?.value ?: restingAngle) * progress }
+            .graphicsLayer { rotationZ = (spinAngleState.value % 360.0).toFloat() }
             .drawBehind {
                 if (progress < 0.001f) {
                     drawCircle(color)
@@ -87,4 +77,4 @@ fun CookieBackdrop(selected: Boolean, color: Color, animated: Boolean) {
     )
 }
 
-private const val COOKIE_SPIN_MILLIS = 12_000
+private const val COOKIE_SPIN_DEG_PER_SEC = 30f

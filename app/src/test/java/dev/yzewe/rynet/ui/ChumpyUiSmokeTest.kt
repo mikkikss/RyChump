@@ -35,6 +35,7 @@ import dev.yzewe.rynet.data.caption
 import dev.yzewe.rynet.ui.chumpy.components.ConnectEffectContainer
 import dev.yzewe.rynet.ui.chumpy.components.LocalConnectEffectTrigger
 import dev.yzewe.rynet.ui.chumpy.components.PrideFlag
+import dev.yzewe.rynet.ui.chumpy.components.advanceContinuousPhase
 import dev.yzewe.rynet.ui.chumpy.components.countryFlagEmoji
 import dev.yzewe.rynet.ui.chumpy.components.splitLeadingEmoji
 import dev.yzewe.rynet.ui.chumpy.components.splitLeadingFlag
@@ -1002,5 +1003,124 @@ class ChumpyUiSmokeTest {
         rule.onNodeWithText("TriggerEffect").performClick()
         rule.mainClock.advanceTimeBy(500)
         assertEquals(2, triggeredCount)
+    }
+
+    @Test
+    fun continuousPhaseClockIsMonotonicSmoothAndCoastsToStop() {
+        var phase = 0.0
+        var speed = 0.0
+        val dt = 1.0 / 60.0
+        val tau = 2.0 * Math.PI
+        var prevWobble: Double? = null
+        var prevCometX: Double? = null
+        var prevCometY: Double? = null
+
+        // 10s Connecting (2.8x) + 50s On (1.0x) + 3s Off (0.0x) = 3780 frames
+        for (frame in 0 until 3780) {
+            val target = when {
+                frame < 600 -> 2.8
+                frame < 3600 -> 1.0
+                else -> 0.0
+            }
+            val (nextPhase, nextSpeed) = advanceContinuousPhase(
+                phase = phase,
+                speed = speed,
+                targetSpeed = target,
+                dtSeconds = dt,
+                damping = 4.5,
+            )
+            assertTrue("Phase must never step backwards", nextPhase >= phase)
+            phase = nextPhase
+            speed = nextSpeed
+
+            // Cookie Flower two-harmonic wobble must have zero wrap discontinuity across 60s
+            val w1 = (phase * 1.22) % tau
+            val w2 = (phase * 1.59) % tau
+            val wobble = 0.13 * kotlin.math.sin(1.0 + w1) + 0.075 * kotlin.math.cos(0.6 - w2)
+            prevWobble?.let { prev ->
+                assertTrue(
+                    "Cookie wobble jumped by ${kotlin.math.abs(wobble - prev)} at frame $frame",
+                    kotlin.math.abs(wobble - prev) < 0.04,
+                )
+            }
+            prevWobble = wobble
+
+            // Quantum Core non-integer comet speed (-2.22 rad/s) must never jump across 60s
+            val headAngle = (0.5 + 2.094 + phase * -2.22) % tau
+            val cx = kotlin.math.cos(headAngle)
+            val cy = kotlin.math.sin(headAngle)
+            if (prevCometX != null && prevCometY != null) {
+                val dist = kotlin.math.hypot(cx - prevCometX, cy - prevCometY)
+                assertTrue("Quantum comet jumped by $dist at frame $frame", dist < 0.14)
+            }
+            prevCometX = cx
+            prevCometY = cy
+        }
+
+        // After 3s of coasting to 0.0, speed must settle smoothly near zero
+        assertTrue("Expected coasted speed < 0.004, got $speed", speed < 0.004)
+    }
+
+    @Test
+    fun heroConnectButtonsAnimateContinuouslyAcrossStatusTransitions() {
+        val profile = Profile(
+            remarks = "fi-1",
+            name = "🇫🇮 Финляндия",
+            flag = "🇫🇮",
+            group = Group.Main,
+            kind = "VLESS",
+            supported = true,
+            hosts = listOf("fi.example.com"),
+            server = "fi.example.com",
+        )
+        var status by mutableStateOf(Status.Off)
+        var buttonStyle by mutableStateOf(ConnectButtonStyle.COOKIE_FLOWER)
+        rule.mainClock.autoAdvance = false
+        rule.setContent {
+            ChumpyTheme(
+                ChumpyUiSettings(
+                    themeMode = ThemeMode.Dark,
+                    connectButtonStyle = buttonStyle,
+                ),
+            ) {
+                ChumpyHomeScreen(
+                    state = ChumpyHomeState(
+                        subscriptionName = "MainSub",
+                        sub = null,
+                        vpn = VpnState(status),
+                        profile = profile,
+                        ping = 42,
+                    ),
+                    onToggle = {},
+                    onOpenServers = {},
+                    onPingCurrent = {},
+                    onOpenStats = {},
+                    onOpenAutoWhy = {},
+                    onOpenChain = {},
+                    onGeoDownload = {},
+                    onDismissAlert = {},
+                    onDismissUiError = {},
+                )
+            }
+        }
+
+        val animatedStyles = listOf(
+            ConnectButtonStyle.COOKIE_FLOWER,
+            ConnectButtonStyle.QUANTUM_CORE,
+            ConnectButtonStyle.POWER_RING,
+            ConnectButtonStyle.PILL_WAVE,
+        )
+        for (style in animatedStyles) {
+            rule.runOnUiThread {
+                buttonStyle = style
+                status = Status.Connecting
+            }
+            rule.mainClock.advanceTimeBy(1200)
+            rule.runOnUiThread { status = Status.On }
+            rule.mainClock.advanceTimeBy(4000)
+            rule.runOnUiThread { status = Status.Off }
+            rule.mainClock.advanceTimeBy(1200)
+            rule.onNodeWithTag("home_connect_button").assertIsDisplayed()
+        }
     }
 }
