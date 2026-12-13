@@ -105,7 +105,7 @@ internal fun RynetService.notifyPaused(sel: Selection) {
     getSystemService(NotificationManager::class.java).notify(PAUSE_ID, pausedNotification(sel, wifi = false))
 }
 
-internal fun RynetService.pausedNotification(sel: Selection, wifi: Boolean): Notification {
+internal fun RynetService.pausedNotification(sel: Selection, wifi: Boolean, wifiSsid: String? = null): Notification {
     val nm = getSystemService(NotificationManager::class.java)
     if (Build.VERSION.SDK_INT >= 26 && nm.getNotificationChannel(PAUSED) == null) {
         nm.createNotificationChannel(NotificationChannel(PAUSED, tr("Пауза", "Pause"), NotificationManager.IMPORTANCE_LOW))
@@ -115,15 +115,30 @@ internal fun RynetService.pausedNotification(sel: Selection, wifi: Boolean): Not
     val flags = PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
     val go = if (Build.VERSION.SDK_INT >= 26) PendingIntent.getForegroundService(this, 3, resume, flags) else PendingIntent.getService(this, 3, resume, flags)
     val open = PendingIntent.getActivity(this, 0, Intent(this, HomeActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
+    val cleanSsid = wifiSsid?.trim()?.takeIf { it.isNotEmpty() && it != "*" }
+    val title = when {
+        wifi && cleanSsid != null -> tr("VPN на паузе · $cleanSsid", "VPN paused · $cleanSsid")
+        wifi -> tr("VPN на паузе · Wi-Fi", "VPN paused · Wi-Fi")
+        else -> tr("VPN на паузе", "VPN paused")
+    }
     val b = applySmallIcon(builder(PAUSED), off = true)
-        .setContentTitle(if (wifi) tr("VPN на паузе · Wi-Fi", "VPN paused · Wi-Fi") else tr("VPN на паузе", "VPN paused"))
+        .setContentTitle(title)
         .setContentIntent(open)
         .setWhen(System.currentTimeMillis())
         .setShowWhen(true)
         .setUsesChronometer(true)
-        .addAction(Notification.Action.Builder(null, tr("Продолжить", "Resume"), go).build())
+        .addAction(Notification.Action.Builder(null, tr("Включить сейчас", "Resume now"), go).build())
     if (wifi) {
-        b.setContentText(tr("Включится снова, когда телефон уйдёт с Wi-Fi", "Comes back when the phone leaves Wi-Fi"))
+        val st = Settings.load(this)
+        val text = when {
+            !st.wifiAutoResume -> tr("Доверенная сеть Wi-Fi · автовключение отключено", "Trusted Wi-Fi · auto-resume is off")
+            st.wifiMode == dev.yzewe.rynet.data.WifiPauseMode.Trusted -> tr(
+                "Включится сам при переходе на мобильную сеть или другой Wi-Fi",
+                "Reconnects automatically on mobile data or another Wi-Fi"
+            )
+            else -> tr("Включится снова, когда телефон уйдёт с Wi-Fi", "Comes back when the phone leaves Wi-Fi")
+        }
+        b.setContentText(text)
         val off = PendingIntent.getService(
             this,
             4,

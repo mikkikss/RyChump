@@ -15,7 +15,8 @@ data class VpnState(
     val blocked: Boolean = false,
     val failing: Boolean = false,
     val waiting: Boolean = false,
-    val ping: Int = 0
+    val ping: Int = 0,
+    val wifiPausedSsid: String? = null
 ) {
     companion object {
         const val ACTION = "dev.yzewe.rynet.STATE"
@@ -31,7 +32,8 @@ data class VpnState(
                     o.optBoolean("blocked"),
                     o.optBoolean("failing"),
                     o.optBoolean("waiting"),
-                    o.optInt("ping")
+                    o.optInt("ping"),
+                    o.optString("wifiPausedSsid").ifEmpty { null }
                 )
             }.getOrNull()
         } ?: VpnState()
@@ -39,6 +41,7 @@ data class VpnState(
         fun publish(ctx: Context, s: VpnState) {
             val o = JSONObject().put("status", s.status.name).put("profile", s.profile ?: "")
                 .put("since", s.since).put("error", s.error ?: "").put("blocked", s.blocked).put("failing", s.failing).put("waiting", s.waiting).put("ping", s.ping)
+                .put("wifiPausedSsid", s.wifiPausedSsid ?: "")
             Store.write(ctx, Store.STATE, o.toString())
             ctx.sendBroadcast(Intent(ACTION).setPackage(ctx.packageName))
             ToggleWidget.refresh(ctx)

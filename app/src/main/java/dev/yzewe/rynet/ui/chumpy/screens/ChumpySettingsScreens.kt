@@ -101,8 +101,10 @@ import dev.yzewe.rynet.data.ServerView
 import dev.yzewe.rynet.data.Settings
 import dev.yzewe.rynet.data.Status
 import dev.yzewe.rynet.data.ThemeMode
+import dev.yzewe.rynet.data.VpnState
 import dev.yzewe.rynet.data.WhitelistBypassMode
 import dev.yzewe.rynet.data.WhitelistState
+import dev.yzewe.rynet.data.WifiPauseMode
 import dev.yzewe.rynet.plural
 import dev.yzewe.rynet.tr
 import dev.yzewe.rynet.ui.SettingsPage
@@ -621,6 +623,7 @@ fun ChumpyConnectionScreen(
     onOpenPage: (SettingsPage) -> Unit,
     modifier: Modifier = Modifier,
     wlState: WhitelistState = WhitelistState(),
+    vpnState: VpnState = VpnState(),
 ) {
     val scroll = rememberScrollState()
     val contentUnderBar by remember(scroll) {
@@ -724,6 +727,34 @@ fun ChumpyConnectionScreen(
                 )
             },
             {
+                val pausedSsid = vpnState.wifiPausedSsid?.takeIf { it != "*" }
+                val wifiSupporting = when {
+                    vpnState.wifiPausedSsid != null && pausedSsid != null ->
+                        tr("На паузе · Wi-Fi «$pausedSsid»", "Paused · Wi-Fi \"$pausedSsid\"")
+                    vpnState.wifiPausedSsid != null ->
+                        tr("На паузе · доверенный Wi-Fi", "Paused · trusted Wi-Fi")
+                    !settings.wifiPause ->
+                        tr("Выкл • автоотключение в выбранных Wi-Fi", "Off • auto-pause on trusted Wi-Fi")
+                    settings.wifiMode == WifiPauseMode.AnyWifi ->
+                        tr("Вкл • Любой Wi-Fi", "On • Any Wi-Fi")
+                    settings.wifiTrustedSsids.isEmpty() ->
+                        tr("Вкл • добавьте доверенные Wi-Fi сети", "On • add trusted Wi-Fi networks")
+                    settings.wifiTrustedSsids.size == 1 ->
+                        tr("Вкл • ${settings.wifiTrustedSsids[0]}", "On • ${settings.wifiTrustedSsids[0]}")
+                    else ->
+                        tr(
+                            "Вкл • ${plural(settings.wifiTrustedSsids.size, "сеть Wi-Fi", "сети Wi-Fi", "сетей Wi-Fi", "Wi-Fi network")}",
+                            "On • ${settings.wifiTrustedSsids.size} Wi-Fi networks",
+                        )
+                }
+                ScreenLinkRow(
+                    title = tr("Автоматизация по Wi-Fi", "Wi-Fi automation"),
+                    supporting = wifiSupporting,
+                    icon = R.drawable.chumpy_ic_wifi,
+                    onClick = { onOpenPage(SettingsPage.Wifi) },
+                )
+            },
+            {
                 ToggleRow(
                     title = tr("Цепочка серверов", "Server chain"),
                     supporting = chainEntryProfile?.let { tr("Вход: ${it.name}", "Entry: ${it.name}") }
@@ -768,7 +799,7 @@ fun ChumpyConnectionScreen(
                     onChange = { checked -> onChange(settings.copy(killSwitch = checked)) },
                 )
             },
-            isVisible = { idx -> idx != 5 || !settings.proxyMode },
+            isVisible = { idx -> idx != 6 || !settings.proxyMode },
         )
 
         // Group 3: Proxy Mode & Port (matches Screenshot 3 SOCKS field)

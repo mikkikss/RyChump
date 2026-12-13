@@ -29,7 +29,7 @@ object Backup {
             )
         ),
         SubSettings("subSettings", "Обновление подписок и HWID", "Subscription updates and HWID", listOf("autoUpdate", "sendHwid", "subClient", "subHeaders", "hwid", "refreshNotices")),
-        App("app", "Внешний вид и приложение", "Appearance and app", listOf("theme", "wallpaperColors", "seedColor", "orbStyle", "sort", "view", "sectionRadius", "sectionDivider", "serverInfo", "exitFlags", "pins", "notifyDetails", "liveUpdate", "autostart", "wifiPause", "lockOff", "debugLog", "sendLogs"))
+        App("app", "Внешний вид и приложение", "Appearance and app", listOf("theme", "wallpaperColors", "seedColor", "orbStyle", "sort", "view", "sectionRadius", "sectionDivider", "serverInfo", "exitFlags", "pins", "notifyDetails", "liveUpdate", "autostart", "wifiPause", "wifiMode", "wifiTrustedSsids", "wifiAutoResume", "lockOff", "debugLog", "sendLogs"))
         ;
 
         val title: String get() = tr(ruTitle, enTitle)

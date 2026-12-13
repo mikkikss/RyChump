@@ -218,6 +218,7 @@ fun ChumpyHomeScreen(
     onDismissUiError: () -> Unit,
     modifier: Modifier = Modifier,
     onOpenWhitelist: () -> Unit = {},
+    onOpenWifi: () -> Unit = {},
     serversDrawer: HomeServersDrawerState? = null,
 ) {
     val textScheme = backdropScheme(darkTheme = wallpaperBareTextDark())
@@ -473,6 +474,7 @@ fun ChumpyHomeScreen(
                             onOpenAutoWhy = onOpenAutoWhy,
                             onOpenChain = onOpenChain,
                             onOpenWhitelist = onOpenWhitelist,
+                            onOpenWifi = onOpenWifi,
                         )
 
                         Spacer(Modifier.height(12.dp))
@@ -649,6 +651,7 @@ private fun HomeInfoChips(
     onOpenAutoWhy: () -> Unit,
     onOpenChain: () -> Unit,
     onOpenWhitelist: () -> Unit,
+    onOpenWifi: () -> Unit = {},
 ) {
     val up = state.vpn.status == Status.On && !state.vpn.blocked
     val connecting = state.vpn.status == Status.Connecting
@@ -769,6 +772,20 @@ private fun HomeInfoChips(
                     )
                 }
             }
+        }
+
+        if (state.vpn.wifiPausedSsid != null && !up && !connecting) {
+            val pausedLabel = state.vpn.wifiPausedSsid.takeIf { it != "*" }
+            InfoChip(
+                value = if (pausedLabel != null) tr("Пауза · $pausedLabel", "Paused · $pausedLabel") else tr("Пауза · Wi-Fi", "Paused · Wi-Fi"),
+                icon = R.drawable.chumpy_ic_wifi,
+                container = colors.tertiaryContainer.withSurfaceOpacity(),
+                content = colors.onTertiaryContainer,
+                onClick = {
+                    poke()
+                    onOpenWifi()
+                },
+            )
         }
 
         if (state.wlActive) {

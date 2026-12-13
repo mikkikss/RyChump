@@ -59,6 +59,7 @@ import dev.yzewe.rynet.data.VpnState
 import dev.yzewe.rynet.data.WhitelistBypass
 import dev.yzewe.rynet.data.WhitelistBypassMode
 import dev.yzewe.rynet.data.WhitelistMode
+import dev.yzewe.rynet.data.WifiAutomation
 import dev.yzewe.rynet.data.byRemarks
 import dev.yzewe.rynet.tr
 import dev.yzewe.rynet.ui.HomeActivity
@@ -67,6 +68,7 @@ import dev.yzewe.rynet.vpn.RynetService.Companion.ACTION_LOCK_OFF
 import dev.yzewe.rynet.vpn.RynetService.Companion.AUTO_NET_MS
 import dev.yzewe.rynet.vpn.RynetService.Companion.LOCK_OFF_MS
 import dev.yzewe.rynet.vpn.RynetService.Companion.NOTIFICATION_ID
+import dev.yzewe.rynet.vpn.RynetService.Companion.WIFI_INITIAL_MS
 import dev.yzewe.rynet.vpn.RynetService.Companion.WIFI_SETTLE_MS
 import dev.yzewe.rynet.vpn.RynetService.Companion.underlying
 import java.net.Inet4Address
@@ -161,67 +163,181 @@ internal fun RynetService.unwatchLock() {
     runCatching { getSystemService(AlarmManager::class.java)?.cancel(lockAlarm()) }
 }
 
+private fun createWifiCallback(
+    cm: ConnectivityManager,
+    onUpdate: (Network, NetworkCapabilities) -> Unit,
+    onGone: (Network) -> Unit,
+): ConnectivityManager.NetworkCallback = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+    object : ConnectivityManager.NetworkCallback(FLAG_INCLUDE_LOCATION_INFO) {
+        override fun onAvailable(network: Network) {
+            runCatching { cm.getNetworkCapabilities(network) }
+                .getOrNull()
+                ?.let { caps -> onUpdate(network, caps) }
+        }
+
+        override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {
+            onUpdate(network, caps)
+        }
+
+        override fun onLost(network: Network) {
+            onGone(network)
+        }
+    }
+} else {
+    object : ConnectivityManager.NetworkCallback() {
+        override fun onAvailable(network: Network) {
+            runCatching { cm.getNetworkCapabilities(network) }
+                .getOrNull()
+                ?.let { caps -> onUpdate(network, caps) }
+        }
+
+        override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {
+            onUpdate(network, caps)
+        }
+
+        override fun onLost(network: Network) {
+            onGone(network)
+        }
+    }
+}
+
 internal fun RynetService.watchWifi(settings: Settings) {
-    if (wifiWatch != null || !settings.wifiPause) return
+    if (!settings.hasWifiRule()) {
+        unwatchWifi()
+        return
+    }
+    if (wifiWatch != null) {
+        main.removeCallbacks(wifiCheck)
+        main.post(wifiCheck)
+        return
+    }
     val cm = getSystemService(ConnectivityManager::class.java)
     val request = NetworkRequest.Builder()
-        .addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
         .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
         .addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
         .build()
-    val cb = object : ConnectivityManager.NetworkCallback() {
-        override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {
-            val ok = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
-            main.post { if (if (ok) wifiNets.add(network) else wifiNets.remove(network)) settleWifi() }
+    val cb = createWifiCallback(
+        cm = cm,
+        onUpdate = { network, caps ->
+            main.post {
+                nonVpnNets[network] = caps
+                settleWifi()
+            }
+        },
+        onGone = { network ->
+            main.post {
+                if (nonVpnNets.remove(network) != null) settleWifi()
+            }
+        },
+    )
+    runCatching {
+        if (Build.VERSION.SDK_INT >= 26) {
+            cm.registerNetworkCallback(request, cb, main)
+        } else {
+            cm.registerNetworkCallback(request, cb)
         }
-        override fun onLost(network: Network) {
-            main.post { if (wifiNets.remove(network)) settleWifi() }
-        }
-    }
-    runCatching { cm.registerNetworkCallback(request, cb) }.onSuccess { wifiWatch = cb }
-    main.postDelayed(wifiCheck, WIFI_SETTLE_MS)
+    }.onSuccess { wifiWatch = cb }
+    main.removeCallbacks(wifiCheck)
+    main.postDelayed(wifiCheck, WIFI_INITIAL_MS)
 }
 
 internal fun RynetService.settleWifi() {
     main.removeCallbacks(wifiCheck)
-    main.postDelayed(wifiCheck, if (onWifi == null) 0L else WIFI_SETTLE_MS)
+    main.postDelayed(wifiCheck, if (wifiTrust == null) WIFI_INITIAL_MS else WIFI_SETTLE_MS)
 }
 
 internal fun RynetService.unwatchWifi() {
     main.removeCallbacks(wifiCheck)
     wifiWatch?.let { cb -> runCatching { getSystemService(ConnectivityManager::class.java).unregisterNetworkCallback(cb) } }
     wifiWatch = null
-    wifiNets.clear()
-    onWifi = null
+    nonVpnNets.clear()
+    wifiTrust = null
     wifiPaused = null
+    wifiPausedSsid = null
+    wifiOverrideKey = null
+}
+
+internal fun RynetService.pauseForWifi(sel: Selection, ssid: String?) {
+    if (Build.VERSION.SDK_INT >= 29 && isLockdownEnabled) return
+    if (WhitelistBypass.isActive(this)) {
+        wlClearOnDisconnect(restoreSelection = true)
+    }
+    val target = Subs.selection(this) ?: sel
+    wifiPaused = target
+    wifiPausedSsid = ssid
+    generation++
+    stopWaitingNetwork()
+    stopCore()
+    closeTun()
+    Diag.event(this, "vpn", "state" to "off", "reason" to "wifi", "ssid" to (ssid ?: "*"))
+    VpnState.publish(this, VpnState(Status.Off, wifiPausedSsid = ssid ?: "*"))
+    val n = pausedNotification(target, wifi = true, wifiSsid = ssid)
+    runCatching {
+        if (Build.VERSION.SDK_INT >= 34) {
+            startForeground(NOTIFICATION_ID, n, fgsType())
+        } else {
+            startForeground(NOTIFICATION_ID, n)
+        }
+    }
 }
 
 internal fun RynetService.checkWifi() {
-    val now = wifiNets.isNotEmpty()
-    val was = onWifi
-    onWifi = now
-    if (was == null || was == now || destroyed) return
-    if (now) {
-        val l = live ?: return
-        if (Build.VERSION.SDK_INT >= 29 && isLockdownEnabled) return
-        val sel = Selection(l.sub, l.profile)
-        wifiPaused = sel
-        generation++
-        stopCore()
-        closeTun()
-        Diag.event(this, "vpn", "state" to "off", "reason" to "wifi")
-        VpnState.publish(this, VpnState(Status.Off))
-        val n = pausedNotification(sel, wifi = true)
-        runCatching {
-            if (Build.VERSION.SDK_INT >= 34) {
-                startForeground(NOTIFICATION_ID, n, fgsType())
-            } else {
-                startForeground(NOTIFICATION_ID, n)
+    if (destroyed) return
+    val settings = Settings.load(this)
+    if (!settings.hasWifiRule()) return
+    val snapshot = if (nonVpnNets.isNotEmpty()) {
+        WifiAutomation.snapshotFromCapabilities(this, nonVpnNets.values)
+    } else {
+        WifiAutomation.currentSnapshot(this)
+    }
+    val eval = WifiAutomation.evaluate(settings, snapshot)
+    wifiTrust = eval
+    val vpnActive = live != null || connecting.get() > 0
+    val action = WifiAutomation.decideAction(
+        evaluation = eval,
+        vpnActive = vpnActive,
+        wifiPaused = wifiPaused != null,
+        pausedSsid = wifiPausedSsid,
+        autoResume = settings.wifiAutoResume,
+        manualOverrideKey = wifiOverrideKey,
+    )
+    when (action) {
+        is WifiAutomation.Action.Pause -> {
+            val sel = live?.let { Selection(it.sub, it.profile) } ?: Subs.selection(this) ?: return
+            pauseForWifi(sel, action.ssid)
+        }
+
+        is WifiAutomation.Action.UpdatePausedSsid -> {
+            val sel = wifiPaused ?: return
+            wifiPausedSsid = action.ssid
+            VpnState.publish(this, VpnState(Status.Off, wifiPausedSsid = action.ssid ?: "*"))
+            val n = pausedNotification(sel, wifi = true, wifiSsid = action.ssid)
+            runCatching {
+                if (Build.VERSION.SDK_INT >= 34) {
+                    startForeground(NOTIFICATION_ID, n, fgsType())
+                } else {
+                    startForeground(NOTIFICATION_ID, n)
+                }
             }
         }
-    } else {
-        val sel = wifiPaused ?: return
-        wifiPaused = null
-        connect(sel)
+
+        is WifiAutomation.Action.Resume -> {
+            val sel = wifiPaused ?: return
+            wifiOverrideKey = null
+            wifiPaused = null
+            wifiPausedSsid = null
+            if (RynetService.consent(this) != null) {
+                disconnect("wifi no consent")
+                return
+            }
+            Diag.event(this, "vpn", "state" to "resume", "reason" to action.reason)
+            connect(sel, auto = settings.autoSelect)
+        }
+
+        WifiAutomation.Action.ClearOverride -> {
+            wifiOverrideKey = null
+        }
+
+        WifiAutomation.Action.None -> Unit
     }
 }

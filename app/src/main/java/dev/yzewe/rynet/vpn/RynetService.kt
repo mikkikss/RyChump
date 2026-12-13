@@ -61,6 +61,7 @@ import dev.yzewe.rynet.data.VpnState
 import dev.yzewe.rynet.data.WhitelistBypass
 import dev.yzewe.rynet.data.WhitelistBypassMode
 import dev.yzewe.rynet.data.WhitelistMode
+import dev.yzewe.rynet.data.WifiAutomation
 import dev.yzewe.rynet.data.byRemarks
 import dev.yzewe.rynet.tr
 import dev.yzewe.rynet.ui.HomeActivity
@@ -81,7 +82,7 @@ class RynetService : VpnService() {
     internal val lock = Any()
     private val connector = CONNECTOR
     private val livePinging = java.util.concurrent.atomic.AtomicBoolean(false)
-    private val connecting = java.util.concurrent.atomic.AtomicInteger()
+    internal val connecting = java.util.concurrent.atomic.AtomicInteger()
     internal val geo = java.util.concurrent.atomic.AtomicInteger()
 
     @Volatile internal var pinging = false
@@ -94,10 +95,14 @@ class RynetService : VpnService() {
     internal val pingQueue = java.util.concurrent.ConcurrentLinkedQueue<String>()
     internal var netCallback: ConnectivityManager.NetworkCallback? = null
     internal var wifiWatch: ConnectivityManager.NetworkCallback? = null
-    internal val wifiNets = HashSet<Network>()
-    internal var onWifi: Boolean? = null
+    internal val nonVpnNets = HashMap<Network, NetworkCapabilities>()
+    internal var wifiTrust: WifiAutomation.TrustEvaluation? = null
 
     @Volatile internal var wifiPaused: Selection? = null
+
+    @Volatile internal var wifiPausedSsid: String? = null
+
+    @Volatile internal var wifiOverrideKey: String? = null
     internal var lockWatch: BroadcastReceiver? = null
     internal val wifiCheck = Runnable { checkWifi() }
 
@@ -203,6 +208,53 @@ class RynetService : VpnService() {
                 return START_NOT_STICKY
             }
 
+            ACTION_WIFI_STANDBY -> {
+                val s = Settings.load(this)
+                val sel = Subs.selection(this)
+                if (!s.hasWifiRule() || consent(this) != null || sel == null) {
+                    runCatching { startInForeground(connected = false) }
+                    stopForeground(STOP_FOREGROUND_REMOVE)
+                    stopSelf(startId)
+                    return START_NOT_STICKY
+                }
+                if (live != null || connecting.get() > 0) {
+                    watchWifi(s)
+                    return START_STICKY
+                }
+                val eval = WifiAutomation.evaluate(s, WifiAutomation.currentSnapshot(this))
+                wifiTrust = eval
+                when {
+                    eval is WifiAutomation.TrustEvaluation.Untrusted && s.wifiAutoResume -> {
+                        connect(sel, auto = s.autoSelect)
+                    }
+
+                    eval is WifiAutomation.TrustEvaluation.Untrusted -> {
+                        runCatching { startInForeground(connected = false) }
+                        stopForeground(STOP_FOREGROUND_REMOVE)
+                        stopSelf(startId)
+                        return START_NOT_STICKY
+                    }
+
+                    else -> {
+                        val ssid = (eval as? WifiAutomation.TrustEvaluation.Trusted)?.ssid
+                        wifiPaused = sel
+                        wifiPausedSsid = ssid
+                        VpnState.publish(this, VpnState(Status.Off, wifiPausedSsid = ssid ?: "*"))
+                        val n = pausedNotification(sel, wifi = true, wifiSsid = ssid)
+                        runCatching {
+                            if (Build.VERSION.SDK_INT >= 34) {
+                                startForeground(NOTIFICATION_ID, n, fgsType())
+                            } else {
+                                startForeground(NOTIFICATION_ID, n)
+                            }
+                        }
+                        watchWifi(s)
+                        if (s.lockOff) watchLock()
+                    }
+                }
+                return START_STICKY
+            }
+
             ACTION_SETTINGS -> {
                 val s = Settings.load(this)
                 when {
@@ -215,11 +267,12 @@ class RynetService : VpnService() {
                         }
                         wlHandleSettings(s)
                         schedule(s)
-                        if (s.wifiPause) watchWifi(s) else unwatchWifi()
+                        if (s.hasWifiRule()) watchWifi(s) else unwatchWifi()
                         if (s.lockOff) watchLock() else unwatchLock()
                     }
 
                     connecting.get() > 0 -> {
+                        if (s.hasWifiRule()) watchWifi(s) else unwatchWifi()
                         val wlChanged = s.wlEnabled != wlWasEnabled ||
                             s.wlMode != wlLastMode ||
                             s.wlServerList() != wlLastServers ||
@@ -236,12 +289,11 @@ class RynetService : VpnService() {
                     }
 
                     wifiPaused != null -> {
-                        if (!s.wifiPause) {
+                        if (!s.hasWifiRule()) {
                             disconnect("wifi pause off")
-                        } else if (s.lockOff) {
-                            watchLock()
                         } else {
-                            unwatchLock()
+                            watchWifi(s)
+                            if (s.lockOff) watchLock() else unwatchLock()
                         }
                     }
 
@@ -392,7 +444,14 @@ class RynetService : VpnService() {
                     autoTried.clear()
                     wlTried.clear()
                     wifiPaused = null
+                    wifiPausedSsid = null
                     val s = Settings.load(this)
+                    wifiOverrideKey = if (s.hasWifiRule()) {
+                        val eval = WifiAutomation.evaluate(s, WifiAutomation.currentSnapshot(this))
+                        (eval as? WifiAutomation.TrustEvaluation.Trusted)?.let { WifiAutomation.trustKey(it.ssid) }
+                    } else {
+                        null
+                    }
                     if (live != null && WhitelistBypass.isActive(this)) {
                         if (sel != null) {
                             if (sel in s.wlServerList()) {
@@ -445,6 +504,7 @@ class RynetService : VpnService() {
         Diag.event(this, "vpn", "state" to "connecting")
         stopWaitingNetwork()
         if (underlying() == null) {
+            if (curSettings.hasWifiRule()) watchWifi(curSettings)
             waitNetwork(sel, gen, auto)
             return
         }
@@ -1134,7 +1194,7 @@ class RynetService : VpnService() {
             }
     }
 
-    private fun stopWaitingNetwork() {
+    internal fun stopWaitingNetwork() {
         val cb = netWait ?: return
         netWait = null
         runCatching { getSystemService(ConnectivityManager::class.java).unregisterNetworkCallback(cb) }
@@ -1619,6 +1679,7 @@ class RynetService : VpnService() {
 
         @Volatile var underlying: Network? = null
         const val ACTION_SETTINGS = "dev.yzewe.rynet.SETTINGS"
+        const val ACTION_WIFI_STANDBY = "dev.yzewe.rynet.WIFI_STANDBY"
         const val ACTION_PING = "dev.yzewe.rynet.PING"
         const val ACTION_PING_ALL = "dev.yzewe.rynet.PING_ALL"
         const val ACTION_PING_CANCEL = "dev.yzewe.rynet.PING_CANCEL"
@@ -1654,7 +1715,8 @@ class RynetService : VpnService() {
         internal const val NOTIFICATION_ID = 1
         internal const val ALERT_ID = 2
         internal const val PAUSE_ID = 3
-        internal const val WIFI_SETTLE_MS = 5_000L
+        internal const val WIFI_INITIAL_MS = 450L
+        internal const val WIFI_SETTLE_MS = 2_500L
         internal const val LOCK_OFF_MS = 30 * 60_000L
         internal const val PAUSED = "paused"
         private const val HOSTS = "hosts.json"
@@ -1758,6 +1820,13 @@ class RynetService : VpnService() {
 
         fun applySettings(ctx: Context) {
             ctx.startService(Intent(ctx, RynetService::class.java).setAction(ACTION_SETTINGS))
+        }
+
+        fun startWifiWatch(ctx: Context) {
+            androidx.core.content.ContextCompat.startForegroundService(
+                ctx,
+                Intent(ctx, RynetService::class.java).setAction(ACTION_WIFI_STANDBY)
+            )
         }
 
         fun unblock(ctx: Context) {

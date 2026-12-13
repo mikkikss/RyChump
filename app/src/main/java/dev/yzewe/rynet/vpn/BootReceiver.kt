@@ -10,8 +10,12 @@ import dev.yzewe.rynet.data.Subs
 class BootReceiver : BroadcastReceiver() {
     override fun onReceive(ctx: Context, intent: Intent) {
         if (intent.action != Intent.ACTION_BOOT_COMPLETED) return
-        if (!Settings.load(ctx).autostart || RynetService.consent(ctx) != null) return
+        val s = Settings.load(ctx)
+        if (RynetService.consent(ctx) != null) return
         val sel = Subs.selection(ctx) ?: return
-        RynetService.connect(ctx, sel)
+        when {
+            s.hasWifiRule() && (s.autostart || s.wifiAutoResume) -> RynetService.startWifiWatch(ctx)
+            s.autostart -> RynetService.connect(ctx, sel)
+        }
     }
 }

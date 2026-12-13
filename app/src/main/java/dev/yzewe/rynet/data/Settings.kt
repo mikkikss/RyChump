@@ -240,6 +240,9 @@ data class Settings(
     val userRules: String = "",
     val autostart: Boolean = false,
     val wifiPause: Boolean = false,
+    val wifiMode: WifiPauseMode = WifiPauseMode.Trusted,
+    val wifiTrustedSsids: List<String> = emptyList(),
+    val wifiAutoResume: Boolean = true,
     val lockOff: Boolean = false,
     val proxyMode: Boolean = false,
     val proxyPort: Int = 10808,
@@ -400,6 +403,9 @@ data class Settings(
         .put("rest", rest.key)
         .put("autostart", autostart)
         .put("wifiPause", wifiPause)
+        .put("wifiMode", wifiMode.key)
+        .put("wifiTrustedSsids", JSONArray(WifiAutomation.normalizeList(wifiTrustedSsids)))
+        .put("wifiAutoResume", wifiAutoResume)
         .put("lockOff", lockOff)
         .put("proxyMode", proxyMode)
         .put("proxyPort", proxyPort)
@@ -505,6 +511,13 @@ data class Settings(
         ).withWlServers(wlServerList().filter { it.sub in ids })
     }
 
+    fun hasWifiRule(): Boolean = wifiPause && (wifiMode == WifiPauseMode.AnyWifi || wifiTrustedSsids.isNotEmpty())
+
+    fun wifiDiffers(other: Settings): Boolean = wifiPause != other.wifiPause ||
+        wifiMode != other.wifiMode ||
+        wifiTrustedSsids != other.wifiTrustedSsids ||
+        wifiAutoResume != other.wifiAutoResume
+
     fun serviceDiffers(other: Settings): Boolean = autoSelect != other.autoSelect || autoInterval != other.autoInterval ||
         reserveOnlyOnWhitelists != other.reserveOnlyOnWhitelists || autoWhitelist != other.autoWhitelist ||
         wlEnabled != other.wlEnabled || wlMode != other.wlMode || wlHome != other.wlHome || wlFree != other.wlFree ||
@@ -513,7 +526,7 @@ data class Settings(
         wlChainRuleKeys != other.wlChainRuleKeys || wlChainSmartRu != other.wlChainSmartRu ||
         WhitelistBypass.chainRules(this) != WhitelistBypass.chainRules(other) ||
         healthCheck != other.healthCheck || healthSec != other.healthSec || notifyDetails != other.notifyDetails || liveUpdate != other.liveUpdate || liveChip != other.liveChip ||
-        background != other.background || autoUpdate != other.autoUpdate || wifiPause != other.wifiPause || lockOff != other.lockOff
+        background != other.background || autoUpdate != other.autoUpdate || wifiDiffers(other) || lockOff != other.lockOff
 
     fun vpnOnlyApps(): List<String> = if (vpnAppsOnly) {
         (
@@ -584,6 +597,12 @@ data class Settings(
 
         fun fromJson(o: JSONObject): Settings {
             val wlList = parseWlServers(o)
+            val wifiPauseVal = o.optBoolean("wifiPause", false)
+            val wifiTrustedVal = o.optJSONArray("wifiTrustedSsids")?.let { a ->
+                WifiAutomation.normalizeList((0 until a.length()).map(a::optString))
+            }.orEmpty()
+            val wifiModeVal = WifiPauseMode.of(o.optString("wifiMode"))
+                ?: if (wifiPauseVal && !o.has("wifiMode") && wifiTrustedVal.isEmpty()) WifiPauseMode.AnyWifi else WifiPauseMode.Trusted
             return migrate(
                 Settings(
                     routing = RoutingMode.of(o.optString("routingMode"))
@@ -618,7 +637,10 @@ data class Settings(
                     sets = RuleSets.fromJson(o.optJSONArray("sets")),
                     rest = RuleAction.of(o.optString("rest")) ?: RuleAction.Proxy,
                     autostart = o.optBoolean("autostart", false),
-                    wifiPause = o.optBoolean("wifiPause", false),
+                    wifiPause = wifiPauseVal,
+                    wifiMode = wifiModeVal,
+                    wifiTrustedSsids = wifiTrustedVal,
+                    wifiAutoResume = o.optBoolean("wifiAutoResume", true),
                     lockOff = o.optBoolean("lockOff", false),
                     proxyMode = o.optBoolean("proxyMode", false),
                     proxyPort = o.optInt("proxyPort", 10808).takeIf { it in 1024..65535 } ?: 10808,
@@ -713,9 +735,18 @@ data class Settings(
 
         fun change(ctx: Context, old: Settings, new: Settings) {
             save(ctx, new)
-            val st = VpnState.load(ctx).status
-            if (old.serviceDiffers(new) && (st == Status.On || st == Status.Connecting)) {
+            val vs = VpnState.load(ctx)
+            val serviceActive = vs.status == Status.On || vs.status == Status.Connecting || vs.wifiPausedSsid != null
+            if (old.serviceDiffers(new) && serviceActive) {
                 runCatching { dev.yzewe.rynet.vpn.RynetService.applySettings(ctx) }
+            } else if (
+                old.wifiDiffers(new) &&
+                new.hasWifiRule() &&
+                !serviceActive &&
+                dev.yzewe.rynet.vpn.RynetService.consent(ctx) == null &&
+                Subs.selection(ctx) != null
+            ) {
+                runCatching { dev.yzewe.rynet.vpn.RynetService.startWifiWatch(ctx) }
             }
             if (old.exitFlags && !new.exitFlags) Countries.clear(ctx)
             if (old.killSwitch && !new.killSwitch) {

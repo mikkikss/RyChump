@@ -183,6 +183,7 @@ enum class SettingsPage(val icon: ImageVector, val shape: RoundedPolygon) {
     Ping(Glyph.Bolt, MaterialShapes.Cookie6Sided),
     Auto(Glyph.Auto, MaterialShapes.Cookie9Sided),
     Whitelist(Glyph.Shield, MaterialShapes.Cookie7Sided),
+    Wifi(Glyph.Wifi, MaterialShapes.Cookie6Sided),
     Subscription(Glyph.Link, MaterialShapes.Clover4Leaf),
     App(Glyph.Palette, RoundedHexagon);
 
@@ -193,6 +194,7 @@ enum class SettingsPage(val icon: ImageVector, val shape: RoundedPolygon) {
             Ping -> tr("Пинг и проверка", "Ping and checks")
             Auto -> tr("Автовыбор по пингу", "Ping auto select")
             Whitelist -> tr("Обход белых списков", "Whitelist bypass")
+            Wifi -> tr("Автоматизация по Wi-Fi", "Wi-Fi automation")
             Subscription -> tr("Подписки", "Subscriptions")
             App -> tr("Приложение", "App")
         }
@@ -204,6 +206,7 @@ enum class SettingsPage(val icon: ImageVector, val shape: RoundedPolygon) {
             Ping -> tr("Способ замера, контроль связи", "Measure method, connection monitor")
             Auto -> tr("Подбор самого быстрого сервера", "Fastest server by ping & speed")
             Whitelist -> tr("Сервер при ограничениях и цепочка РФ", "Bypass server and RU proxy chain")
+            Wifi -> tr("Отключение в доверенных Wi-Fi и автовключение", "Pause on trusted Wi-Fi & auto-connect")
             Subscription -> tr("Автообновление, клиент, HWID", "Auto-update, client, HWID")
             App -> tr("Оформление, работа в фоне, резервная копия", "Look, background, backup")
         }
@@ -342,6 +345,8 @@ fun SettingsPageScreen(
 
                     SettingsPage.Whitelist -> WhitelistGroup(settings, onChange) { onOpen(Screen.Rules) }
 
+                    SettingsPage.Wifi -> WifiAutomationGroup(settings, onChange)
+
                     SettingsPage.Subscription -> {
                         Header(tr("Обновление", "Updates"))
                         Group(
@@ -400,7 +405,19 @@ fun SettingsPageScreen(
                                     setOfNotNull(VPN_OFF_WIFI.takeIf { settings.wifiPause }, VPN_OFF_LOCK.takeIf { settings.lockOff }),
                                     { if (it == VPN_OFF_WIFI) tr("Пауза в Wi-Fi", "Pause on Wi-Fi") else tr("Через 30 мин без экрана", "30 min after screen off") },
                                     none = tr("Никогда", "Never")
-                                ) { o, on -> onChange(if (o == VPN_OFF_WIFI) settings.copy(wifiPause = on) else settings.copy(lockOff = on)) }
+                                ) { o, on ->
+                                    onChange(
+                                        if (o == VPN_OFF_WIFI) {
+                                            if (on && settings.wifiTrustedSsids.isEmpty()) {
+                                                settings.copy(wifiPause = true, wifiMode = dev.yzewe.rynet.data.WifiPauseMode.AnyWifi)
+                                            } else {
+                                                settings.copy(wifiPause = on)
+                                            }
+                                        } else {
+                                            settings.copy(lockOff = on)
+                                        },
+                                    )
+                                }
                             },
                             items = listOfNotNull(
                                 Item(

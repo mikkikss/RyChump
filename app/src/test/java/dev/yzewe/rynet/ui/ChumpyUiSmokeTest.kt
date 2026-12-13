@@ -1115,12 +1115,55 @@ class ChumpyUiSmokeTest {
                 buttonStyle = style
                 status = Status.Connecting
             }
-            rule.mainClock.advanceTimeBy(1200)
+            rule.mainClock.advanceTimeBy(350)
             rule.runOnUiThread { status = Status.On }
-            rule.mainClock.advanceTimeBy(4000)
+            rule.mainClock.advanceTimeBy(600)
             rule.runOnUiThread { status = Status.Off }
-            rule.mainClock.advanceTimeBy(1200)
+            rule.mainClock.advanceTimeBy(350)
             rule.onNodeWithTag("home_connect_button").assertIsDisplayed()
         }
+    }
+
+    @Test
+    fun chumpyHomeAndConnectionShowWifiAutomationStatus() {
+        var openedWifi = false
+        val profile = Profile(
+            remarks = "fi-1",
+            name = "🇫🇮 Финляндия",
+            flag = "🇫🇮",
+            group = Group.Main,
+            kind = "VLESS",
+            supported = true,
+            hosts = listOf("fi.example.com"),
+            server = "fi.example.com",
+        )
+        rule.mainClock.autoAdvance = false
+        rule.setContent {
+            ChumpyTheme(ChumpyUiSettings(themeMode = ThemeMode.Dark)) {
+                ChumpyHomeScreen(
+                    state = ChumpyHomeState(
+                        subscriptionName = "MainSub",
+                        sub = null,
+                        vpn = VpnState(status = Status.Off, wifiPausedSsid = "Home_5G"),
+                        profile = profile,
+                        ping = 35,
+                    ),
+                    onToggle = {},
+                    onOpenServers = {},
+                    onPingCurrent = {},
+                    onOpenStats = {},
+                    onOpenAutoWhy = {},
+                    onOpenChain = {},
+                    onGeoDownload = {},
+                    onDismissAlert = {},
+                    onDismissUiError = {},
+                    onOpenWifi = { openedWifi = true },
+                )
+            }
+        }
+        rule.mainClock.advanceTimeBy(300)
+        rule.onNodeWithText("Пауза · Home_5G").assertIsDisplayed().performClick()
+        rule.mainClock.advanceTimeBy(150)
+        assertTrue(openedWifi)
     }
 }

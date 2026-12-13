@@ -299,6 +299,7 @@ fun ChumpyMainShell(
                                     onDismissAlert = onDismissAlert,
                                     onDismissUiError = onDismissUiError,
                                     onOpenWhitelist = onOpenWhitelist,
+                                    onOpenWifi = { onOpenSettingsPage(SettingsPage.Wifi) },
                                     serversDrawer = HomeServersDrawerState(
                                         subs = subs,
                                         shownSubId = shownSubId,
@@ -467,6 +468,7 @@ fun ChumpyMainShell(
                                     onPickChainEntry = onOpenChain,
                                     onOpenPage = onOpenSettingsPage,
                                     wlState = wlState,
+                                    vpnState = homeState.vpn,
                                 )
                                 SettingsCategory.ABOUT -> ChumpyAboutScreen(
                                     vpnStatus = homeState.vpn.status,
