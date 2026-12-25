@@ -1166,4 +1166,196 @@ class ChumpyUiSmokeTest {
         rule.mainClock.advanceTimeBy(150)
         assertTrue(openedWifi)
     }
+
+    @Test
+    fun chumpyServersScreenExpandsAndSelectsBalancerMembers() {
+        val m1 = Profile(
+            remarks = "nl-grp${Profile.MEMBER_SEP}1",
+            name = "Amsterdam #1",
+            flag = "🇳🇱",
+            group = Group.Main,
+            kind = "VLESS",
+            supported = true,
+            hosts = listOf("nl1.example.com"),
+            server = "nl1.example.com:443",
+        )
+        val m2 = Profile(
+            remarks = "nl-grp${Profile.MEMBER_SEP}2",
+            name = "Amsterdam #2",
+            flag = "🇳🇱",
+            group = Group.Main,
+            kind = "XHTTP",
+            supported = true,
+            hosts = listOf("nl2.example.com"),
+            server = "nl2.example.com:443",
+        )
+        val balancer = Profile(
+            remarks = "nl-grp",
+            name = "Нидерланды",
+            flag = "🇳🇱",
+            group = Group.Main,
+            kind = "Balancer",
+            supported = true,
+            hosts = listOf("nl1.example.com", "nl2.example.com"),
+            description = "Nederland, Amsterdam",
+            members = listOf(m1, m2),
+        )
+        val sub = Sub("sub1", SubInfo("https://example.com/sub", "MainSub", 0L, 0L, 0L, 0L, 1L, null))
+        var selectedProfile: Profile? = null
+
+        rule.mainClock.autoAdvance = false
+        rule.setContent {
+            ChumpyTheme(ChumpyUiSettings(themeMode = ThemeMode.Dark)) {
+                ChumpyServersScreen(
+                    subs = listOf(sub),
+                    shownSubId = "sub1",
+                    selection = Selection("sub1", "nl-grp"),
+                    profiles = listOf(balancer),
+                    pings = mapOf("nl-grp" to 59, m1.remarks to 59, m2.remarks to 64),
+                    pingErrors = emptyMap(),
+                    pinging = false,
+                    pingProgress = 0 to 0,
+                    waiting = { false },
+                    refreshingIds = emptySet(),
+                    tunnelUp = false,
+                    settings = Settings(),
+                    iconEpoch = 0,
+                    onShowSub = {},
+                    onRefreshSub = {},
+                    onEditSub = {},
+                    onCopyAllServers = {},
+                    onRemoveDead = {},
+                    onDeleteSub = {},
+                    onOpenSubRules = {},
+                    onAddInput = { _, _ -> },
+                    onSelectProfile = { _, p -> selectedProfile = p },
+                    onPingSub = { _, _ -> },
+                    onPingOne = { _, _ -> },
+                    onStopPing = {},
+                    onSpeedTest = {},
+                    onTogglePin = { _, _, _ -> },
+                    onSetChainEntry = {},
+                    onOpenAutoWhy = {},
+                    onToggleAuto = {},
+                    onUpdateSettings = {},
+                    onDisconnect = {},
+                    serverPrefs = null,
+                    localEdit = null,
+                )
+            }
+        }
+
+        rule.mainClock.advanceTimeBy(300)
+        // Members are collapsed initially
+        assertEquals(0, rule.onAllNodesWithText("Amsterdam #1").fetchSemanticsNodes().size)
+        // Tap small expand arrow
+        rule.onNodeWithTag("expand_balancer_nl-grp").assertIsDisplayed().performClick()
+        rule.mainClock.advanceTimeByFrame()
+        rule.waitForIdle()
+        rule.mainClock.advanceTimeBy(800)
+        rule.waitForIdle()
+        rule.onNodeWithText("Amsterdam #1").assertIsDisplayed()
+        rule.onNodeWithText("Amsterdam #2").assertIsDisplayed().performClick()
+        rule.mainClock.advanceTimeByFrame()
+        rule.mainClock.advanceTimeBy(150)
+        assertEquals(m2.remarks, selectedProfile?.remarks)
+        // Tapping arrow again collapses members
+        rule.onNodeWithTag("expand_balancer_nl-grp").performClick()
+        rule.mainClock.advanceTimeByFrame()
+        rule.waitForIdle()
+        rule.mainClock.advanceTimeBy(800)
+        rule.waitForIdle()
+        assertEquals(0, rule.onAllNodesWithText("Amsterdam #1").fetchSemanticsNodes().size)
+    }
+
+    @Test
+    fun homeDrawerExpandsAndSelectsBalancerMembers() {
+        val m1 = Profile(
+            remarks = "fi-grp${Profile.MEMBER_SEP}1",
+            name = "Helsinki #1",
+            flag = "🇫🇮",
+            group = Group.Main,
+            kind = "VLESS",
+            supported = true,
+            hosts = listOf("fi1.example.com"),
+            server = "fi1.example.com:443",
+        )
+        val m2 = Profile(
+            remarks = "fi-grp${Profile.MEMBER_SEP}2",
+            name = "Helsinki #2",
+            flag = "🇫🇮",
+            group = Group.Main,
+            kind = "XHTTP",
+            supported = true,
+            hosts = listOf("fi2.example.com"),
+            server = "fi2.example.com:443",
+        )
+        val balancer = Profile(
+            remarks = "fi-grp",
+            name = "Финляндия",
+            flag = "🇫🇮",
+            group = Group.Main,
+            kind = "Balancer",
+            supported = true,
+            hosts = listOf("fi1.example.com", "fi2.example.com"),
+            description = "Suomi, Helsinki",
+            members = listOf(m1, m2),
+        )
+        val sub = Sub("sub1", SubInfo("https://example.com/sub", "MainSub", 0L, 0L, 0L, 0L, 1L, null))
+        var selectedProfile: Profile? = null
+
+        rule.mainClock.autoAdvance = false
+        rule.setContent {
+            ChumpyTheme(ChumpyUiSettings(themeMode = ThemeMode.Dark)) {
+                ChumpyHomeScreen(
+                    state = ChumpyHomeState(
+                        subscriptionName = "MainSub",
+                        sub = sub.info,
+                        vpn = VpnState(Status.Off),
+                        profile = balancer,
+                        ping = 60,
+                    ),
+                    onToggle = {},
+                    onOpenServers = {},
+                    onPingCurrent = {},
+                    onOpenStats = {},
+                    onOpenAutoWhy = {},
+                    onOpenChain = {},
+                    onGeoDownload = {},
+                    onDismissAlert = {},
+                    onDismissUiError = {},
+                    serversDrawer = HomeServersDrawerState(
+                        subs = listOf(sub),
+                        shownSubId = "sub1",
+                        selection = Selection("sub1", "fi-grp"),
+                        profiles = listOf(balancer),
+                        pings = mapOf("fi-grp" to 60, m1.remarks to 60, m2.remarks to 65),
+                        pingErrors = emptyMap(),
+                        pinging = false,
+                        waiting = { false },
+                        settings = Settings(),
+                        onShowSub = {},
+                        onSelectProfile = { _, p -> selectedProfile = p },
+                        onPingSub = { _, _ -> },
+                        onStopPing = {},
+                    ),
+                )
+            }
+        }
+
+        rule.mainClock.advanceTimeBy(400)
+        rule.onNodeWithText("Финляндия").performClick()
+        rule.mainClock.advanceTimeBy(800)
+        assertEquals(0, rule.onAllNodesWithText("Helsinki #1").fetchSemanticsNodes().size)
+        rule.onNodeWithTag("home_expand_balancer_fi-grp").assertIsDisplayed().performClick()
+        rule.mainClock.advanceTimeByFrame()
+        rule.waitForIdle()
+        rule.mainClock.advanceTimeBy(800)
+        rule.waitForIdle()
+        rule.onNodeWithText("Helsinki #1").assertIsDisplayed()
+        rule.onNodeWithText("Helsinki #2").assertIsDisplayed().performClick()
+        rule.mainClock.advanceTimeByFrame()
+        rule.mainClock.advanceTimeBy(150)
+        assertEquals(m2.remarks, selectedProfile?.remarks)
+    }
 }

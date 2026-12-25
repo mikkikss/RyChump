@@ -78,16 +78,19 @@ import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.BiasAlignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
@@ -1254,6 +1257,21 @@ private fun HomeInlineServersContent(
     val pinnedProfiles = prepared.pinnedProfiles
     val pinnedSet = prepared.pinnedSet
     val totalCount = prepared.totalCount
+    val expandedBalancers = rememberSaveable(activeSubId) { mutableStateOf(ArrayList<String>()) }
+    val expandedSnapshot = expandedBalancers.value
+    val isBalancerExpanded: (String) -> Boolean = remember(expandedBalancers, expandedSnapshot) {
+        { key -> key in expandedBalancers.value }
+    }
+    val toggleBalancer: (String) -> Unit = remember(expandedBalancers) {
+        { key ->
+            val current = expandedBalancers.value
+            expandedBalancers.value = if (key in current) {
+                ArrayList(current).apply { remove(key) }
+            } else {
+                ArrayList(current).apply { add(key) }
+            }
+        }
+    }
 
     val listState = rememberLazyListState()
     LaunchedEffect(activeSubId) {
@@ -1505,6 +1523,8 @@ private fun HomeInlineServersContent(
                         waiting = drawer.waiting,
                         info = drawer.settings.serverInfo,
                         tunnelUp = tunnelUp,
+                        isExpanded = isBalancerExpanded,
+                        onToggleExpand = toggleBalancer,
                         onSelect = { profile ->
                             val targetSub = activeSubId ?: return@homeDrawerSectionItems
                             poke()
@@ -1526,6 +1546,8 @@ private fun HomeInlineServersContent(
                         waiting = drawer.waiting,
                         info = drawer.settings.serverInfo,
                         tunnelUp = tunnelUp,
+                        isExpanded = isBalancerExpanded,
+                        onToggleExpand = toggleBalancer,
                         onSelect = { profile ->
                             val targetSub = activeSubId ?: return@homeDrawerSectionItems
                             poke()
@@ -1622,6 +1644,8 @@ private fun LazyListScope.homeDrawerSectionItems(
     waiting: (String) -> Boolean,
     info: ServerInfo,
     tunnelUp: Boolean,
+    isExpanded: (String) -> Boolean,
+    onToggleExpand: (String) -> Unit,
     onSelect: (Profile) -> Unit,
 ) {
     if (title != null) {
@@ -1649,24 +1673,88 @@ private fun LazyListScope.homeDrawerSectionItems(
     ) { idx, profile ->
         val isFirst = idx == 0
         val isLast = idx == items.lastIndex
+        val hasMembers = profile.members.isNotEmpty()
+        val isRowExpanded = hasMembers && isExpanded(profile.remarks)
+        val motion = MaterialTheme.motionScheme
+        val bottomCorner by androidx.compose.animation.core.animateDpAsState(
+            targetValue = if (isLast && !isRowExpanded) 18.dp else 6.dp,
+            animationSpec = motion.defaultSpatialSpec(),
+            label = "home drawer row bottom",
+        )
         val rowShape = RoundedCornerShape(
             topStart = if (isFirst) 18.dp else 6.dp,
             topEnd = if (isFirst) 18.dp else 6.dp,
-            bottomStart = if (isLast) 18.dp else 6.dp,
-            bottomEnd = if (isLast) 18.dp else 6.dp,
+            bottomStart = bottomCorner,
+            bottomEnd = bottomCorner,
         )
-        HomeDrawerServerRow(
-            profile = profile,
-            ping = pings[profile.remarks],
-            error = pingErrors[profile.remarks],
-            waiting = waiting(profile.remarks),
-            selected = profile.remarks == selectedRemarks,
-            pinned = profile.remarks in pinnedRemarks,
-            tunnelUp = tunnelUp,
-            info = info,
-            shape = rowShape,
-            onClick = { onSelect(profile) },
-        )
+        val hasSelectedMember = profile.members.any { it.remarks == selectedRemarks }
+        val guideColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)
+        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            HomeDrawerServerRow(
+                profile = profile,
+                ping = pings[profile.remarks],
+                error = pingErrors[profile.remarks],
+                waiting = waiting(profile.remarks),
+                selected = profile.remarks == selectedRemarks,
+                pinned = profile.remarks in pinnedRemarks,
+                tunnelUp = tunnelUp,
+                info = info,
+                shape = rowShape,
+                expanded = isRowExpanded,
+                hasSelectedMember = hasSelectedMember,
+                onToggleExpand = { onToggleExpand(profile.remarks) },
+                onClick = { onSelect(profile) },
+            )
+            if (hasMembers) {
+                AnimatedVisibility(
+                    visible = isRowExpanded,
+                    enter = expandVertically(motion.defaultSpatialSpec()) + fadeIn(motion.defaultEffectsSpec()),
+                    exit = shrinkVertically(motion.defaultSpatialSpec()) + fadeOut(motion.defaultEffectsSpec()),
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .drawBehind {
+                                val lineX = 10.dp.toPx()
+                                val topY = 8.dp.toPx()
+                                val bottomY = (size.height - 8.dp.toPx()).coerceAtLeast(topY)
+                                drawLine(
+                                    color = guideColor,
+                                    start = Offset(lineX, topY),
+                                    end = Offset(lineX, bottomY),
+                                    strokeWidth = 2.dp.toPx(),
+                                    cap = StrokeCap.Round,
+                                )
+                            }
+                            .padding(start = 20.dp),
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        profile.members.forEachIndexed { mIdx, member ->
+                            val isLastMember = mIdx == profile.members.lastIndex
+                            val memberBottom = if (isLast && isLastMember) 18.dp else 6.dp
+                            HomeDrawerServerRow(
+                                profile = member,
+                                ping = pings[member.remarks],
+                                error = pingErrors[member.remarks],
+                                waiting = waiting(member.remarks),
+                                selected = member.remarks == selectedRemarks,
+                                pinned = member.remarks in pinnedRemarks,
+                                tunnelUp = tunnelUp,
+                                info = info,
+                                shape = RoundedCornerShape(
+                                    topStart = 6.dp,
+                                    topEnd = 6.dp,
+                                    bottomStart = memberBottom,
+                                    bottomEnd = memberBottom,
+                                ),
+                                compact = true,
+                                onClick = { onSelect(member) },
+                            )
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -1682,6 +1770,10 @@ private fun HomeDrawerServerRow(
     info: ServerInfo,
     shape: RoundedCornerShape,
     onClick: () -> Unit,
+    compact: Boolean = false,
+    expanded: Boolean = false,
+    hasSelectedMember: Boolean = false,
+    onToggleExpand: () -> Unit = {},
 ) {
     val colors = MaterialTheme.colorScheme
     val motion = MaterialTheme.motionScheme
@@ -1702,7 +1794,8 @@ private fun HomeDrawerServerRow(
         animationSpec = motion.defaultEffectsSpec(),
         label = "home drawer row selection",
     )
-    val containerColor = lerpColor(colors.surfaceContainer, colors.primaryContainer, selectionProgress)
+    val baseContainer = if (compact) colors.surfaceContainerLow else colors.surfaceContainer
+    val containerColor = lerpColor(baseContainer, colors.primaryContainer, selectionProgress)
     val contentColor = lerpColor(colors.onSurface, colors.onPrimaryContainer, selectionProgress)
     val supportingColor = lerpColor(colors.onSurfaceVariant, colors.onPrimaryContainer.copy(alpha = 0.78f), selectionProgress)
     val iconContainerColor = lerpColor(colors.secondaryContainer, colors.primary, selectionProgress)
@@ -1723,13 +1816,13 @@ private fun HomeDrawerServerRow(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .heightIn(min = 58.dp)
-                .padding(horizontal = 12.dp, vertical = 8.dp),
+                .heightIn(min = if (compact) 50.dp else 58.dp)
+                .padding(horizontal = if (compact) 10.dp else 12.dp, vertical = if (compact) 6.dp else 8.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            horizontalArrangement = Arrangement.spacedBy(if (compact) 10.dp else 12.dp),
         ) {
             Box(
-                modifier = Modifier.size(36.dp),
+                modifier = Modifier.size(if (compact) 30.dp else 36.dp),
                 contentAlignment = Alignment.Center,
             ) {
                 CookieBackdrop(
@@ -1783,6 +1876,10 @@ private fun HomeDrawerServerRow(
                 }
                 val sub = when {
                     !profile.supported -> profile.reason ?: tr("Не поддерживается", "Unsupported")
+                    profile.members.isNotEmpty() -> {
+                        val countLabel = dev.yzewe.rynet.plural(profile.members.size, "сервер", "сервера", "серверов", "server")
+                        listOfNotNull(countLabel, caption).joinToString(" · ")
+                    }
                     !caption.isNullOrBlank() -> caption
                     else -> null
                 }
@@ -1848,6 +1945,30 @@ private fun HomeDrawerServerRow(
                     contentDescription = null,
                     modifier = Modifier.size(18.dp),
                     tint = colors.onPrimaryContainer,
+                )
+            }
+
+            if (profile.members.isNotEmpty()) {
+                val poke = rememberHapticPoke()
+                ExpandMembersArrow(
+                    expanded = expanded,
+                    tint = when {
+                        selected -> contentColor
+                        expanded || hasSelectedMember -> colors.primary
+                        else -> supportingColor
+                    },
+                    container = when {
+                        selected -> contentColor.copy(alpha = 0.14f)
+                        expanded || hasSelectedMember -> colors.primary.copy(alpha = 0.14f)
+                        else -> colors.surfaceContainerHighest.copy(alpha = 0.72f)
+                    },
+                    contentDescription = if (expanded) tr("Свернуть серверы", "Collapse servers") else tr("Развернуть серверы", "Expand servers"),
+                    onClick = {
+                        poke()
+                        onToggleExpand()
+                    },
+                    size = 28.dp,
+                    modifier = Modifier.testTag("home_expand_balancer_${profile.remarks}"),
                 )
             }
         }

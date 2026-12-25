@@ -15,11 +15,13 @@ import androidx.compose.animation.ContentTransform
 import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
@@ -85,8 +87,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
@@ -94,6 +99,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
@@ -211,6 +217,21 @@ fun ChumpyServersScreen(
     var addError by remember { mutableStateOf<String?>(null) }
     var detailsProfile by remember { mutableStateOf<Profile?>(null) }
     var openRowMenuKey by remember { mutableStateOf<String?>(null) }
+    val expandedBalancers = rememberSaveable(activeSubId) { mutableStateOf(ArrayList<String>()) }
+    val expandedSnapshot = expandedBalancers.value
+    val toggleBalancer: (String) -> Unit = remember(expandedBalancers) {
+        { key ->
+            val current = expandedBalancers.value
+            expandedBalancers.value = if (key in current) {
+                ArrayList(current).apply { remove(key) }
+            } else {
+                ArrayList(current).apply { add(key) }
+            }
+        }
+    }
+    val isBalancerExpanded: (String) -> Boolean = remember(expandedBalancers, expandedSnapshot) {
+        { key -> key in expandedBalancers.value }
+    }
 
     if (showQr) {
         QrScanDialog(
@@ -499,6 +520,8 @@ fun ChumpyServersScreen(
                             menuHostKey = openRowMenuKey,
                             onMenuHostChange = { openRowMenuKey = it },
                             keys = keys,
+                            isExpanded = isBalancerExpanded,
+                            onToggleExpand = toggleBalancer,
                             onSelect = { p -> onSelectProfile(activeSubId, p) },
                             onPing = { p -> onPingOne(activeSubId, p) },
                             onPin = { p, pin -> onTogglePin(activeSubId, p, pin) },
@@ -530,6 +553,8 @@ fun ChumpyServersScreen(
                             menuHostKey = openRowMenuKey,
                             onMenuHostChange = { openRowMenuKey = it },
                             keys = keys,
+                            isExpanded = isBalancerExpanded,
+                            onToggleExpand = toggleBalancer,
                             onSelect = { p -> onSelectProfile(activeSubId, p) },
                             onPing = { p -> onPingOne(activeSubId, p) },
                             onPin = { p, pin -> onTogglePin(activeSubId, p, pin) },
@@ -1452,6 +1477,8 @@ private fun ServerSectionCard(
     menuHostKey: String?,
     onMenuHostChange: (String?) -> Unit,
     keys: IdentityHashMap<Profile, String>,
+    isExpanded: (String) -> Boolean,
+    onToggleExpand: (String) -> Unit,
     onSelect: (Profile) -> Unit,
     onPing: (Profile) -> Unit,
     onPin: (Profile, Boolean) -> Unit,
@@ -1459,12 +1486,15 @@ private fun ServerSectionCard(
     onChainEntry: (Profile) -> Unit,
     onDetails: (Profile) -> Unit,
 ) {
+    val colors = MaterialTheme.colorScheme
+    val motion = MaterialTheme.motionScheme
+    val guideColor = colors.outlineVariant.copy(alpha = 0.55f)
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         if (title != null) {
             Text(
                 text = "$title · ${items.size}",
                 style = MaterialTheme.typography.labelLarge,
-                color = MaterialTheme.colorScheme.primary,
+                color = colors.primary,
                 modifier = Modifier.padding(start = 6.dp, top = 4.dp, bottom = 2.dp),
             )
         }
@@ -1480,6 +1510,12 @@ private fun ServerSectionCard(
             rows.forEachIndexed { rowIdx, rowItems ->
                 val isFirstRow = rowIdx == 0
                 val isLastRow = rowIdx == rows.lastIndex
+                val expandedParents = rowItems.filter { it.members.isNotEmpty() && isExpanded(it.remarks) }
+                val rowBottomCorner by animateDpAsState(
+                    targetValue = if (isLastRow && expandedParents.isEmpty()) outerBottom else innerBottom,
+                    animationSpec = motion.defaultSpatialSpec(),
+                    label = "server row bottom corner",
+                )
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(2.dp),
@@ -1490,11 +1526,13 @@ private fun ServerSectionCard(
                         val shape = RoundedCornerShape(
                             topStart = if (isFirstRow && isLeft) outerTop else innerTop,
                             topEnd = if (isFirstRow && isRight) outerTop else innerTop,
-                            bottomStart = if (isLastRow && isLeft) outerBottom else innerBottom,
-                            bottomEnd = if (isLastRow && isRight) outerBottom else innerBottom,
+                            bottomStart = if (isLastRow && isLeft) rowBottomCorner else innerBottom,
+                            bottomEnd = if (isLastRow && isRight) rowBottomCorner else innerBottom,
                         )
                         val rowKey = keys[profile] ?: profile.remarks
                         val fullMenuKey = "$subId:$rowKey"
+                        val isRowExpanded = profile.members.isNotEmpty() && isExpanded(profile.remarks)
+                        val hasSelectedMember = profile.members.any { it.remarks == selectedProfileRemarks }
                         ServerRowCard(
                             profile = profile,
                             ping = pings[profile.remarks],
@@ -1515,6 +1553,9 @@ private fun ServerSectionCard(
                             onSpeed = { onSpeed(profile) },
                             onChainEntry = { onChainEntry(profile) },
                             onDetails = { onDetails(profile) },
+                            expanded = isRowExpanded,
+                            hasSelectedMember = hasSelectedMember,
+                            onToggleExpand = { onToggleExpand(profile.remarks) },
                             modifier = Modifier.weight(1f),
                         )
                     }
@@ -1524,8 +1565,119 @@ private fun ServerSectionCard(
                         }
                     }
                 }
+
+                rowItems.filter { it.members.isNotEmpty() }.forEach { parent ->
+                    val isParentExpanded = isExpanded(parent.remarks)
+                    val isLastExpandedInSection = isLastRow && expandedParents.lastOrNull()?.remarks == parent.remarks
+                    AnimatedVisibility(
+                        visible = isParentExpanded,
+                        enter = expandVertically(motion.defaultSpatialSpec()) + fadeIn(motion.defaultEffectsSpec()),
+                        exit = shrinkVertically(motion.defaultSpatialSpec()) + fadeOut(motion.defaultEffectsSpec()),
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .drawBehind {
+                                    val lineX = 12.dp.toPx()
+                                    val topY = 8.dp.toPx()
+                                    val bottomY = (size.height - 8.dp.toPx()).coerceAtLeast(topY)
+                                    drawLine(
+                                        color = guideColor,
+                                        start = Offset(lineX, topY),
+                                        end = Offset(lineX, bottomY),
+                                        strokeWidth = 2.dp.toPx(),
+                                        cap = StrokeCap.Round,
+                                    )
+                                }
+                                .padding(start = 24.dp),
+                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                        ) {
+                            parent.members.forEachIndexed { mIdx, member ->
+                                val isLastMember = mIdx == parent.members.lastIndex
+                                val memberBottom = if (isLastExpandedInSection && isLastMember) outerBottom else innerBottom
+                                val memberShape = RoundedCornerShape(
+                                    topStart = innerTop,
+                                    topEnd = innerTop,
+                                    bottomStart = memberBottom,
+                                    bottomEnd = memberBottom,
+                                )
+                                val memberMenuKey = "$subId:m:${parent.remarks}:$mIdx:${member.remarks}"
+                                ServerRowCard(
+                                    profile = member,
+                                    ping = pings[member.remarks],
+                                    error = pingErrors[member.remarks],
+                                    waiting = waiting(member.remarks),
+                                    selected = member.remarks == selectedProfileRemarks,
+                                    pinned = member.remarks in pinnedRemarks,
+                                    tunnelUp = tunnelUp,
+                                    info = info,
+                                    shape = memberShape,
+                                    dimmed = menuHostKey != null && menuHostKey != memberMenuKey,
+                                    menuOpen = menuHostKey == memberMenuKey,
+                                    onMenuOpen = { onMenuHostChange(memberMenuKey) },
+                                    onMenuClose = { onMenuHostChange(null) },
+                                    onSelect = { onSelect(member) },
+                                    onPing = { onPing(member) },
+                                    onPin = { on -> onPin(member, on) },
+                                    onSpeed = { onSpeed(member) },
+                                    onChainEntry = { onChainEntry(member) },
+                                    onDetails = { onDetails(member) },
+                                    compact = true,
+                                    modifier = Modifier.testTag("balancer_member_${member.remarks}"),
+                                )
+                            }
+                        }
+                    }
+                }
             }
         }
+    }
+}
+
+@Composable
+internal fun ExpandMembersArrow(
+    expanded: Boolean,
+    tint: Color,
+    container: Color,
+    contentDescription: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    size: Dp = 32.dp,
+) {
+    val rotation by animateFloatAsState(
+        targetValue = if (expanded) -90f else 90f,
+        animationSpec = spring(
+            dampingRatio = 0.7f,
+            stiffness = Spring.StiffnessMediumLow,
+        ),
+        label = "expand members arrow",
+    )
+    val bg by animateColorAsState(
+        targetValue = container,
+        animationSpec = MaterialTheme.motionScheme.defaultEffectsSpec(),
+        label = "expand members arrow bg",
+    )
+    val iconTint by animateColorAsState(
+        targetValue = tint,
+        animationSpec = MaterialTheme.motionScheme.defaultEffectsSpec(),
+        label = "expand members arrow tint",
+    )
+    Box(
+        modifier = modifier
+            .size(size)
+            .clip(CircleShape)
+            .background(bg)
+            .clickable(role = Role.Button, onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(
+            painter = painterResource(R.drawable.chumpy_ic_chevron_right),
+            contentDescription = contentDescription,
+            tint = iconTint,
+            modifier = Modifier
+                .size(18.dp)
+                .graphicsLayer { rotationZ = rotation },
+        )
     }
 }
 
@@ -1552,6 +1704,10 @@ private fun ServerRowCard(
     onChainEntry: () -> Unit,
     onDetails: () -> Unit,
     modifier: Modifier = Modifier,
+    compact: Boolean = false,
+    expanded: Boolean = false,
+    hasSelectedMember: Boolean = false,
+    onToggleExpand: () -> Unit = {},
 ) {
     val colors = MaterialTheme.colorScheme
     val motion = MaterialTheme.motionScheme
@@ -1578,7 +1734,8 @@ private fun ServerRowCard(
         label = "server dim",
     )
 
-    val containerColor = lerp(colors.surfaceContainer, colors.primaryContainer, selectionProgress)
+    val baseContainer = if (compact) colors.surfaceContainerLow else colors.surfaceContainer
+    val containerColor = lerp(baseContainer, colors.primaryContainer, selectionProgress)
         .copy(alpha = dev.yzewe.rynet.ui.chumpy.wallpapers.LocalSurfaceOpacity.current)
     val contentColor = lerp(colors.onSurface, colors.onPrimaryContainer, selectionProgress)
     val supportingColor = lerp(colors.onSurfaceVariant, colors.onPrimaryContainer.copy(alpha = 0.78f), selectionProgress)
@@ -1617,12 +1774,12 @@ private fun ServerRowCard(
                             onMenuOpen()
                         },
                     )
-                    .heightIn(min = 72.dp)
-                    .padding(horizontal = 16.dp, vertical = 10.dp),
+                    .heightIn(min = if (compact) 58.dp else 72.dp)
+                    .padding(horizontal = if (compact) 12.dp else 16.dp, vertical = if (compact) 8.dp else 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Box(
-                    modifier = Modifier.size(40.dp),
+                    modifier = Modifier.size(if (compact) 34.dp else 40.dp),
                     contentAlignment = Alignment.Center,
                 ) {
                     CookieBackdrop(
@@ -1654,7 +1811,7 @@ private fun ServerRowCard(
                     }
                 }
 
-                Spacer(Modifier.width(16.dp))
+                Spacer(Modifier.width(if (compact) 12.dp else 16.dp))
 
                 Column(Modifier.weight(1f)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -1662,7 +1819,7 @@ private fun ServerRowCard(
                             text = displayTitle,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
-                            style = MaterialTheme.typography.titleMedium,
+                            style = if (compact) MaterialTheme.typography.titleSmall else MaterialTheme.typography.titleMedium,
                             modifier = Modifier.weight(1f, fill = false),
                         )
                         val pingLabel = when {
@@ -1675,7 +1832,7 @@ private fun ServerRowCard(
                             Text(
                                 text = pingLabel,
                                 color = if (ping == Pings.FAILED) colors.error else extraColor,
-                                style = MaterialTheme.typography.bodyMedium,
+                                style = if (compact) MaterialTheme.typography.bodySmall else MaterialTheme.typography.bodyMedium,
                                 textDecoration = if (waiting) TextDecoration.LineThrough else null,
                                 maxLines = 1,
                             )
@@ -1697,7 +1854,7 @@ private fun ServerRowCard(
                         Text(
                             text = subLine,
                             color = if (ping == Pings.FAILED && !error.isNullOrBlank()) colors.error else supportingColor,
-                            style = MaterialTheme.typography.bodyMedium,
+                            style = if (compact) MaterialTheme.typography.bodySmall else MaterialTheme.typography.bodyMedium,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
@@ -1711,6 +1868,29 @@ private fun ServerRowCard(
                         color = if (selected) contentColor else colors.primary,
                     )
                 }
+
+                if (profile.members.isNotEmpty()) {
+                    Spacer(Modifier.width(8.dp))
+                    ExpandMembersArrow(
+                        expanded = expanded,
+                        tint = when {
+                            selected -> contentColor
+                            expanded || hasSelectedMember -> colors.primary
+                            else -> supportingColor
+                        },
+                        container = when {
+                            selected -> contentColor.copy(alpha = 0.14f)
+                            expanded || hasSelectedMember -> colors.primary.copy(alpha = 0.14f)
+                            else -> colors.surfaceContainerHighest.copy(alpha = 0.72f)
+                        },
+                        contentDescription = if (expanded) tr("Свернуть серверы", "Collapse servers") else tr("Развернуть серверы", "Expand servers"),
+                        onClick = {
+                            poke()
+                            onToggleExpand()
+                        },
+                        modifier = Modifier.testTag("expand_balancer_${profile.remarks}"),
+                    )
+                }
             }
         }
 
@@ -1718,6 +1898,30 @@ private fun ServerRowCard(
             expanded = menuOpen,
             onDismissRequest = onMenuClose,
         ) {
+            if (profile.members.isNotEmpty()) {
+                DropdownMenuItem(
+                    text = {
+                        Text(
+                            if (expanded) {
+                                tr("Свернуть серверы", "Collapse servers")
+                            } else {
+                                tr("Показать серверы (${profile.members.size})", "Show servers (${profile.members.size})")
+                            },
+                        )
+                    },
+                    onClick = {
+                        onMenuClose()
+                        onToggleExpand()
+                    },
+                    leadingIcon = {
+                        Icon(
+                            painter = painterResource(R.drawable.chumpy_ic_chevron_right),
+                            contentDescription = null,
+                            modifier = Modifier.graphicsLayer { rotationZ = if (expanded) -90f else 90f },
+                        )
+                    },
+                )
+            }
             if (profile.supported) {
                 DropdownMenuItem(
                     text = { Text(tr("Проверить пинг", "Ping server")) },
