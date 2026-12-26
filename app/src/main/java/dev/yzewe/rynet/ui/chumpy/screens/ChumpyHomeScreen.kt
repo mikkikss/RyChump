@@ -1,5 +1,9 @@
 package dev.yzewe.rynet.ui.chumpy.screens
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
@@ -741,6 +745,7 @@ private fun HomeInfoChips(
 
             state.exitIp?.let { exit ->
                 if (!ui.hideIp) {
+                    val context = LocalContext.current
                     val useFlag = state.exitFlags && exit.flag.isNotEmpty() && ui.flagStyle != FlagStyle.GLOBE
                     InfoChip(
                         value = exit.ip,
@@ -755,6 +760,12 @@ private fun HomeInfoChips(
                             }
                         } else {
                             null
+                        },
+                        onClick = {
+                            poke()
+                            (context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager)
+                                ?.setPrimaryClip(ClipData.newPlainText("Exit IP", exit.ip))
+                            Toast.makeText(context, tr("IP скопирован: ${exit.ip}", "IP copied: ${exit.ip}"), Toast.LENGTH_SHORT).show()
                         },
                     )
                 }

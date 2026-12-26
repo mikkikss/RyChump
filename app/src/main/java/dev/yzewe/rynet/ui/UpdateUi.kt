@@ -69,7 +69,7 @@ fun UpdateSection() {
                         busy = false
                     }
                 } else if (!Update.canInstall(ctx)) {
-                    note = tr("Разрешите установку из ryNet и нажмите ещё раз", "Allow installs from ryNet and tap again")
+                    note = tr("Разрешите установку из RyChump и нажмите ещё раз", "Allow installs from RyChump and tap again")
                     runCatching { ctx.startActivity(Update.permissionIntent(ctx)) }
                 } else {
                     busy = true
@@ -96,12 +96,14 @@ fun UpdateSection() {
         )
     )
     found?.news?.let { news ->
-        Text(tr("Что нового", "What's new"), color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.titleSmall, modifier = Modifier.padding(start = 12.dp, top = 12.dp))
-        Column(Modifier.padding(start = 12.dp, top = 4.dp).heightIn(max = 220.dp).verticalScroll(rememberScrollState())) {
-            Text(news.text, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        if (news.text.isNotBlank()) {
+            Text(tr("Что нового", "What's new"), color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.titleSmall, modifier = Modifier.padding(start = 12.dp, top = 12.dp))
+            Column(Modifier.padding(start = 12.dp, top = 4.dp).heightIn(max = 220.dp).verticalScroll(rememberScrollState())) {
+                Text(news.text, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
         }
         news.link?.let { link ->
-            TextButton({ runCatching { ctx.startActivity(Intent(Intent.ACTION_VIEW, link.toUri())) } }) { Text(tr("Открыть пост", "Open the post")) }
+            TextButton({ runCatching { ctx.startActivity(Intent(Intent.ACTION_VIEW, link.toUri())) } }) { Text(tr("Открыть на GitHub", "Open on GitHub")) }
         }
     }
     note?.let {

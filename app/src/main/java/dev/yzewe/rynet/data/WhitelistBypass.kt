@@ -362,12 +362,14 @@ object WhitelistBypass {
             )
         }.sortedWith(compareBy<WlCandidate> { if (it.ok) 0 else 1 }.thenBy { it.score })
 
-        resolved.groupBy { it.sub.id }.forEach { (subId, list) ->
-            val map = list.associate { e ->
-                val ms = candidates.firstOrNull { it.selection == e.sel }?.ms ?: -1
-                e.p.remarks to if (ms >= 0) ms else Pings.TIMEOUT
+        if (alive()) {
+            resolved.groupBy { it.sub.id }.forEach { (subId, list) ->
+                val map = list.associate { e ->
+                    val ms = candidates.firstOrNull { it.selection == e.sel }?.ms ?: -1
+                    e.p.remarks to if (ms >= 0) ms else Pings.TIMEOUT
+                }
+                runCatching { Pings.merge(ctx, subId, map) }
             }
-            runCatching { Pings.merge(ctx, subId, map) }
         }
 
         val picked = chooseBest(candidates, current, failed, quick)

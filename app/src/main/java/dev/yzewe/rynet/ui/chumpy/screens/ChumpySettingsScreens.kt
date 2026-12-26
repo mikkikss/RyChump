@@ -7,6 +7,7 @@ import android.content.Intent
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateDpAsState
@@ -33,6 +34,7 @@ import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.offset
@@ -45,8 +47,11 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearWavyProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
@@ -101,6 +106,7 @@ import dev.yzewe.rynet.data.ServerView
 import dev.yzewe.rynet.data.Settings
 import dev.yzewe.rynet.data.Status
 import dev.yzewe.rynet.data.ThemeMode
+import dev.yzewe.rynet.data.Update
 import dev.yzewe.rynet.data.VpnState
 import dev.yzewe.rynet.data.WhitelistBypassMode
 import dev.yzewe.rynet.data.WhitelistState
@@ -108,6 +114,7 @@ import dev.yzewe.rynet.data.WifiPauseMode
 import dev.yzewe.rynet.plural
 import dev.yzewe.rynet.tr
 import dev.yzewe.rynet.ui.SettingsPage
+import dev.yzewe.rynet.ui.bytes
 import dev.yzewe.rynet.ui.chumpy.components.AccentRow
 import dev.yzewe.rynet.ui.chumpy.components.ConnectButtonStylePreview
 import dev.yzewe.rynet.ui.chumpy.components.ConnectEffectContainer
@@ -220,6 +227,7 @@ fun ChumpyInterfaceScreen(
             uiSettings = uiSettings,
             onSave = { updated ->
                 onUiChange { updated }
+                runCatching { ToggleWidget.refresh(context) }
                 showCustomTexts = false
             },
             onDismiss = { showCustomTexts = false },
@@ -326,9 +334,8 @@ fun ChumpyInterfaceScreen(
                     customBitmap = customIconBitmap,
                     onSelect = { chosen ->
                         currentIcon = chosen
-                        CustomIconStore.setActive(context, false)
-                        AppIcon.apply(context, chosen)
                         CustomIconStore.selectBuiltIn(context)
+                        AppIcon.apply(context, chosen)
                     },
                     onSelectCustom = {
                         CustomIconStore.selectCustom(context)
@@ -763,7 +770,6 @@ fun ChumpyConnectionScreen(
                     checked = settings.chain,
                     onChange = { checked ->
                         if (checked && chainEntryProfile == null) {
-                            onChange(settings.copy(chain = true))
                             onPickChainEntry()
                         } else {
                             onChange(settings.copy(chain = checked))
@@ -1044,6 +1050,8 @@ fun ChumpyAboutScreen(
                 },
             )
 
+            ChumpyUpdateCard()
+
             SettingsGroup(
                 {
                     val currentLangLabel = when (Lang.overrideCode) {
@@ -1131,6 +1139,203 @@ private fun AboutBadgePill(text: String) {
             modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
         )
     }
+}
+
+@Composable
+private fun ChumpyUpdateCard() {
+    val context = LocalContext.current
+    if (context.resources.getBoolean(R.bool.play)) return
+    val scope = rememberCoroutineScope()
+    val colors = MaterialTheme.colorScheme
+    val poke = rememberHapticPoke()
+
+    var checking by remember { mutableStateOf(false) }
+    var downloading by remember { mutableStateOf(false) }
+    var progress by remember { mutableStateOf<Float?>(null) }
+    var release by remember { mutableStateOf<Update.Release?>(null) }
+    var statusText by remember { mutableStateOf<String?>(null) }
+    var isError by remember { mutableStateOf(false) }
+
+    fun checkNow() {
+        if (checking || downloading) return
+        poke()
+        checking = true
+        isError = false
+        statusText = tr("Проверяем релизы на GitHub…", "Checking GitHub releases…")
+        scope.launch {
+            runCatching { withContext(Dispatchers.IO) { Update.check(context) } }
+                .onSuccess { found ->
+                    release = found
+                    if (found == null) {
+                        statusText = tr(
+                            "Установлена последняя версия (${BuildConfig.VERSION_NAME})",
+                            "You are on the latest version (${BuildConfig.VERSION_NAME})",
+                        )
+                    } else {
+                        statusText = null
+                    }
+                }
+                .onFailure { e ->
+                    isError = true
+                    statusText = tr(
+                        "Не удалось проверить: ${e.message ?: e.javaClass.simpleName}",
+                        "Update check failed: ${e.message ?: e.javaClass.simpleName}",
+                    )
+                }
+            checking = false
+        }
+    }
+
+    fun downloadAndInstall(found: Update.Release) {
+        if (downloading) return
+        poke()
+        if (!Update.canInstall(context)) {
+            isError = false
+            statusText = tr(
+                "Разрешите установку из RyChump и нажмите ещё раз",
+                "Allow installs from RyChump and tap again",
+            )
+            runCatching { context.startActivity(Update.permissionIntent(context)) }
+            return
+        }
+        downloading = true
+        isError = false
+        progress = 0f
+        statusText = tr("Скачивание RyChump ${found.version}…", "Downloading RyChump ${found.version}…")
+        scope.launch {
+            runCatching {
+                val apk = withContext(Dispatchers.IO) {
+                    var lastPct = -1
+                    Update.download(context, found) { f ->
+                        if (f >= 0f) {
+                            val pct = (f * 100f).roundToInt().coerceIn(0, 100)
+                            if (pct != lastPct) {
+                                lastPct = pct
+                                progress = f.coerceIn(0f, 1f)
+                                statusText = tr("Скачивание: $pct%", "Downloading: $pct%")
+                            }
+                        }
+                    }
+                }
+                progress = 1f
+                statusText = tr("Запускаем установщик…", "Launching installer…")
+                Update.install(context, apk)
+            }.onFailure { e ->
+                isError = true
+                statusText = tr(
+                    "Ошибка загрузки: ${e.message ?: e.javaClass.simpleName}",
+                    "Download failed: ${e.message ?: e.javaClass.simpleName}",
+                )
+            }
+            downloading = false
+            progress = null
+        }
+    }
+
+    val found = release
+    SettingsGroup(
+        {
+            ScreenLinkRow(
+                title = if (found == null) {
+                    tr("Проверить обновления", "Check for updates")
+                } else {
+                    tr("Доступна версия ${found.version}", "Version ${found.version} available")
+                },
+                supporting = when {
+                    checking -> tr("Подключаемся к github.com/mikkikss/RyChump…", "Contacting github.com/mikkikss/RyChump…")
+                    found != null -> {
+                        val sizePart = found.bytes.takeIf { it > 0L }?.let { " · ${bytes(it)}" }.orEmpty()
+                        tr("GitHub Releases · текущая ${BuildConfig.VERSION_NAME}$sizePart", "GitHub Releases · current ${BuildConfig.VERSION_NAME}$sizePart")
+                    }
+                    else -> tr("GitHub Releases · mikkikss/RyChump", "GitHub Releases · mikkikss/RyChump")
+                },
+                icon = R.drawable.chumpy_ic_download,
+                onClick = { if (found == null) checkNow() else downloadAndInstall(found) },
+            )
+        },
+        {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 14.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                val p = progress
+                if (downloading && p != null) {
+                    LinearWavyProgressIndicator(
+                        progress = { p },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+                statusText?.let { msg ->
+                    Text(
+                        text = msg,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = if (isError) colors.error else colors.primary,
+                    )
+                }
+                if (found != null) {
+                    val notes = found.news?.text.orEmpty()
+                    if (notes.isNotBlank()) {
+                        Surface(
+                            shape = RoundedCornerShape(16.dp),
+                            color = colors.surfaceContainerHigh,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(max = 180.dp)
+                                    .verticalScroll(rememberScrollState())
+                                    .padding(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                Text(
+                                    text = tr("Что нового", "What's new"),
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = colors.primary,
+                                )
+                                Text(
+                                    text = notes,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = colors.onSurfaceVariant,
+                                )
+                            }
+                        }
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Button(
+                            onClick = { downloadAndInstall(found) },
+                            enabled = !downloading,
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Text(
+                                text = if (downloading) {
+                                    tr("Скачивание…", "Downloading…")
+                                } else {
+                                    tr("Скачать и установить", "Download & install")
+                                },
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                val target = found.news?.link ?: Update.GITHUB_RELEASES_PAGE
+                                runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, target.toUri())) }
+                            },
+                        ) {
+                            Text("GitHub")
+                        }
+                    }
+                }
+            }
+        },
+        isVisible = { idx -> idx == 0 || found != null || statusText != null || downloading },
+    )
 }
 
 @Composable

@@ -128,11 +128,13 @@ internal fun RynetService.checkHealth() {
     if (wlActive && settings.wlServerList().size > 1) {
         lastAutoSwitch = SystemClock.elapsedRealtime()
         wlCheck(RynetService.WlWhy.Failing)
+        main.post { if (gen == generation && hg == healthGen) main.postDelayed(health, settings.healthSec.coerceAtLeast(Settings.HEALTH_MIN_SEC) * 1000L) }
         return
     }
     if (settings.autoSelect && !wlActive) {
         lastAutoSwitch = SystemClock.elapsedRealtime()
         autoCheck(AutoWhy.Dead, why)
+        main.post { if (gen == generation && hg == healthGen) main.postDelayed(health, settings.healthSec.coerceAtLeast(Settings.HEALTH_MIN_SEC) * 1000L) }
         return
     }
     if (settings.healthIdle) {
@@ -209,7 +211,7 @@ internal fun RynetService.showFailing(l: Live) {
     main.postDelayed(failingCheck, FAILING_CHECK_MS)
     if (!first) return
     Diag.event(this, "vpn", "state" to "failing_shown", "profile" to l.profile)
-    VpnState.publish(this, VpnState(Status.On, l.profile, l.since, failing = true))
+    VpnState.publish(this, VpnState(Status.On, l.profile, l.since, failing = true, ping = lastPing ?: 0))
     showOngoing()
 }
 
@@ -220,7 +222,7 @@ internal fun RynetService.clearFailing() {
     cancelFailingAlert()
     if (live !== l) return
     Diag.event(this, "vpn", "state" to "failing_cleared", "profile" to l.profile)
-    VpnState.publish(this, VpnState(Status.On, l.profile, l.since))
+    VpnState.publish(this, VpnState(Status.On, l.profile, l.since, ping = lastPing ?: 0))
     showOngoing()
 }
 

@@ -97,8 +97,8 @@ import dev.yzewe.rynet.ui.chumpy.wallpapers.scrimColor
 import dev.yzewe.rynet.ui.chumpy.wallpapers.wallpaperZoomTarget
 
 private sealed class ShellTarget {
-    class Tab(val tab: MainTab) : ShellTarget()
-    class Setting(val category: SettingsCategory) : ShellTarget()
+    data class Tab(val tab: MainTab) : ShellTarget()
+    data class Setting(val category: SettingsCategory) : ShellTarget()
 }
 
 @Composable
@@ -274,8 +274,12 @@ fun ChumpyMainShell(
                         )
                     }
 
-                    val currentTarget: ShellTarget = remember(settingsOpen, selectedTab, selectedCategory) {
-                        if (settingsOpen) ShellTarget.Setting(selectedCategory) else ShellTarget.Tab(selectedTab)
+                    val currentTarget: ShellTarget = remember(settingsOpen, selectedTab, selectedCategory, wide) {
+                        when {
+                            settingsOpen -> ShellTarget.Setting(selectedCategory)
+                            wide && selectedTab == MainTab.HOME -> ShellTarget.Tab(MainTab.SERVERS)
+                            else -> ShellTarget.Tab(selectedTab)
+                        }
                     }
 
                     val renderHome: @Composable () -> Unit = {

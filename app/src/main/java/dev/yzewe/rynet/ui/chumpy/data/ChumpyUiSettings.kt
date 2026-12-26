@@ -8,6 +8,7 @@ import dev.yzewe.rynet.tr
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import org.json.JSONObject
 
 enum class FlagStyle { TWEMOJI, SYSTEM, GLOBE }
 
@@ -210,6 +211,102 @@ object ChumpyUiStore {
             val updated = cur.copy(themeMode = themeMode)
             write(context, updated)
             state.value = updated
+        }
+    }
+
+    @Synchronized
+    fun toBackupJson(context: Context): JSONObject {
+        val s = current(context)
+        return JSONObject()
+            .put(KEY_THEME, s.themeMode.key)
+            .put(KEY_ACCENT, s.accent.name)
+            .put(KEY_SLOW, s.slowAnimations)
+            .put(KEY_SIMPLE_TRANSITIONS, s.simpleTransitions)
+            .put(KEY_GRAYSCALE_OFFLINE, s.grayscaleOffline)
+            .put(KEY_HAPTIC, s.hapticFeedback)
+            .put(KEY_HIDE_IP, s.hideIp)
+            .put(KEY_MASK_ADDRESSES, s.maskAddresses)
+            .put(KEY_FONT, s.fontId)
+            .put(KEY_FLAG_STYLE, s.flagStyle.name)
+            .put(KEY_EMOJI_STICKERS, s.emojiStickers)
+            .put(KEY_CUSTOM_ACCENT, s.customAccent)
+            .put(KEY_SURFACE_OPACITY, s.surfaceOpacity.toDouble())
+            .put(KEY_NAVIGATION_BAR_BLUR, s.navigationBarBlur)
+            .put(KEY_NAVIGATION_BAR_BLUR_INTENSITY, s.navigationBarBlurIntensity.toDouble())
+            .put(KEY_STATS_INTERVAL, s.statsIntervalSec)
+            .put(KEY_BRAND_TITLE, s.appBrandTitle)
+            .put(KEY_APP_SUBTITLE, s.appSubtitle)
+            .put(KEY_GREETING_MODE, s.greetingMode.name)
+            .put(KEY_CUSTOM_GREETING, s.customGreeting)
+            .put(KEY_GREETING_MORNING, s.greetingMorning)
+            .put(KEY_GREETING_AFTERNOON, s.greetingAfternoon)
+            .put(KEY_GREETING_EVENING, s.greetingEvening)
+            .put(KEY_GREETING_NIGHT, s.greetingNight)
+            .put(KEY_STATUS_CONNECTED, s.statusConnectedText)
+            .put(KEY_STATUS_DISCONNECTED, s.statusDisconnectedText)
+            .put(KEY_STATUS_CONNECTING, s.statusConnectingText)
+            .put(KEY_HOME_STYLE, s.homeStyle.name)
+            .put(KEY_SHOW_HOME_BRAND, s.showHomeBrand)
+            .put(KEY_SHOW_HOME_UPTIME, s.showHomeUptime)
+            .put(KEY_SHOW_HOME_PING, s.showHomePing)
+            .put(KEY_SHOW_HOME_SPEED, s.showHomeSpeed)
+            .put(KEY_SHOW_HOME_LOSS, s.showHomeLoss)
+            .put(KEY_CONNECT_BUTTON_STYLE, s.connectButtonStyle.name)
+            .put(KEY_CONNECT_ANIMATION_STYLE, s.connectAnimationStyle.name)
+            .apply {
+                s.classicNavigationBar?.let { put(KEY_CLASSIC_NAVIGATION_BAR, it) }
+                s.smallScreen?.let { put(KEY_SMALL_SCREEN, it) }
+            }
+    }
+
+    @Synchronized
+    fun restoreBackupJson(context: Context, o: JSONObject) {
+        update(context) { cur ->
+            val rawBtn = o.optString(KEY_CONNECT_BUTTON_STYLE, cur.connectButtonStyle.name)
+            val btn = if (rawBtn == "LIQUID_ORB") {
+                ConnectButtonStyle.QUANTUM_CORE
+            } else {
+                enumEntry(rawBtn, cur.connectButtonStyle)
+            }
+            cur.copy(
+                themeMode = ThemeMode.of(o.optString(KEY_THEME, cur.themeMode.key)) ?: cur.themeMode,
+                accent = enumEntry(o.optString(KEY_ACCENT, cur.accent.name), cur.accent),
+                slowAnimations = o.optBoolean(KEY_SLOW, cur.slowAnimations),
+                simpleTransitions = o.optBoolean(KEY_SIMPLE_TRANSITIONS, cur.simpleTransitions),
+                grayscaleOffline = o.optBoolean(KEY_GRAYSCALE_OFFLINE, cur.grayscaleOffline),
+                hapticFeedback = o.optBoolean(KEY_HAPTIC, cur.hapticFeedback),
+                hideIp = o.optBoolean(KEY_HIDE_IP, cur.hideIp),
+                maskAddresses = o.optBoolean(KEY_MASK_ADDRESSES, cur.maskAddresses),
+                fontId = o.optString(KEY_FONT, cur.fontId).ifBlank { cur.fontId },
+                flagStyle = enumEntry(o.optString(KEY_FLAG_STYLE, cur.flagStyle.name), cur.flagStyle),
+                emojiStickers = o.optBoolean(KEY_EMOJI_STICKERS, cur.emojiStickers),
+                customAccent = o.optInt(KEY_CUSTOM_ACCENT, cur.customAccent),
+                surfaceOpacity = o.optDouble(KEY_SURFACE_OPACITY, cur.surfaceOpacity.toDouble()).toFloat().coerceIn(0.2f, 1f),
+                navigationBarBlur = o.optBoolean(KEY_NAVIGATION_BAR_BLUR, cur.navigationBarBlur),
+                navigationBarBlurIntensity = o.optDouble(KEY_NAVIGATION_BAR_BLUR_INTENSITY, cur.navigationBarBlurIntensity.toDouble()).toFloat().coerceIn(0.35f, 0.85f),
+                classicNavigationBar = if (o.has(KEY_CLASSIC_NAVIGATION_BAR)) o.optBoolean(KEY_CLASSIC_NAVIGATION_BAR) else cur.classicNavigationBar,
+                smallScreen = if (o.has(KEY_SMALL_SCREEN)) o.optBoolean(KEY_SMALL_SCREEN) else cur.smallScreen,
+                statsIntervalSec = o.optInt(KEY_STATS_INTERVAL, cur.statsIntervalSec).coerceIn(1, 5),
+                appBrandTitle = o.optString(KEY_BRAND_TITLE, cur.appBrandTitle).ifBlank { "RyChump" },
+                appSubtitle = o.optString(KEY_APP_SUBTITLE, cur.appSubtitle),
+                greetingMode = enumEntry(o.optString(KEY_GREETING_MODE, cur.greetingMode.name), cur.greetingMode),
+                customGreeting = o.optString(KEY_CUSTOM_GREETING, cur.customGreeting),
+                greetingMorning = o.optString(KEY_GREETING_MORNING, cur.greetingMorning),
+                greetingAfternoon = o.optString(KEY_GREETING_AFTERNOON, cur.greetingAfternoon),
+                greetingEvening = o.optString(KEY_GREETING_EVENING, cur.greetingEvening),
+                greetingNight = o.optString(KEY_GREETING_NIGHT, cur.greetingNight),
+                statusConnectedText = o.optString(KEY_STATUS_CONNECTED, cur.statusConnectedText),
+                statusDisconnectedText = o.optString(KEY_STATUS_DISCONNECTED, cur.statusDisconnectedText),
+                statusConnectingText = o.optString(KEY_STATUS_CONNECTING, cur.statusConnectingText),
+                homeStyle = enumEntry(o.optString(KEY_HOME_STYLE, cur.homeStyle.name), cur.homeStyle),
+                showHomeBrand = o.optBoolean(KEY_SHOW_HOME_BRAND, cur.showHomeBrand),
+                showHomeUptime = o.optBoolean(KEY_SHOW_HOME_UPTIME, cur.showHomeUptime),
+                showHomePing = o.optBoolean(KEY_SHOW_HOME_PING, cur.showHomePing),
+                showHomeSpeed = o.optBoolean(KEY_SHOW_HOME_SPEED, cur.showHomeSpeed),
+                showHomeLoss = o.optBoolean(KEY_SHOW_HOME_LOSS, cur.showHomeLoss),
+                connectButtonStyle = btn,
+                connectAnimationStyle = enumEntry(o.optString(KEY_CONNECT_ANIMATION_STYLE, cur.connectAnimationStyle.name), cur.connectAnimationStyle),
+            )
         }
     }
 

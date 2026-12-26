@@ -22,14 +22,16 @@ object Backup {
             listOf(
                 "pingOnStart", "pingMode", "pingParallel", "pingTimeout", "pingUrl", "ipUrl",
                 "healthCheck", "healthSec", "healthNotify", "autoSwitch", "healthIdle",
-                "autoSelect", "autoFeature", "autoInterval", "reserveOnlyOnWhitelists",
+                "autoSelect", "autoFeature", "autoInterval", "autoMargin", "autoPins",
+                "autoTransports", "autoSpeed", "autoSaveData", "autoNotify",
+                "autoSkipSubs", "autoSkip", "reserveOnlyOnWhitelists",
                 "wlEnabled", "wlMode", "wlHome", "wlFree", "wlInterval", "wlNotify",
                 "wlServerSub", "wlServerProfile", "wlServers", "wlChainSub", "wlChainProfile",
                 "wlChainSetIds", "wlChainRuleKeys", "wlChainSmartRu"
             )
         ),
         SubSettings("subSettings", "Обновление подписок и HWID", "Subscription updates and HWID", listOf("autoUpdate", "sendHwid", "subClient", "subHeaders", "hwid", "refreshNotices")),
-        App("app", "Внешний вид и приложение", "Appearance and app", listOf("theme", "wallpaperColors", "seedColor", "orbStyle", "sort", "view", "sectionRadius", "sectionDivider", "serverInfo", "exitFlags", "pins", "notifyDetails", "liveUpdate", "autostart", "wifiPause", "wifiMode", "wifiTrustedSsids", "wifiAutoResume", "lockOff", "debugLog", "sendLogs"))
+        App("app", "Внешний вид и приложение", "Appearance and app", listOf("theme", "wallpaperColors", "seedColor", "orbStyle", "sort", "view", "grid", "homeBg", "sectionRadius", "sectionDivider", "serverInfo", "exitFlags", "pins", "notifyDetails", "liveUpdate", "liveChip", "remoteControl", "autostart", "wifiPause", "wifiMode", "wifiTrustedSsids", "wifiAutoResume", "lockOff", "debugLog", "sendLogs"))
         ;
 
         val title: String get() = tr(ruTitle, enTitle)
@@ -63,7 +65,15 @@ object Backup {
         val settings = Settings.load(ctx).toJson()
         val out = JSONObject()
         for (p in parts) {
-            out.put(p.key, if (p == Part.Subs) subsJson(ctx) else pick(settings, p.settingsKeys))
+            val partJson = when (p) {
+                Part.Subs -> subsJson(ctx)
+                Part.App -> pick(settings, p.settingsKeys).put(
+                    "chumpyUi",
+                    dev.yzewe.rynet.ui.chumpy.data.ChumpyUiStore.toBackupJson(ctx),
+                )
+                else -> pick(settings, p.settingsKeys)
+            }
+            out.put(p.key, partJson)
         }
         val json = JSONObject()
             .put("app", app)
@@ -79,9 +89,9 @@ object Backup {
 
     fun read(bytes: ByteArray): Snapshot {
         require(bytes.size > MAGIC.size + 1 && bytes.copyOfRange(0, MAGIC.size).contentEquals(MAGIC)) { tr("Это не файл настроек ryNet", "Not a ryNet settings file") }
-        val version = bytes[MAGIC.size]
-        require(version <= VERSION) { tr("Файл из более новой версии ryNet — обновите приложение", "File is from a newer ryNet version — update the app") }
-        val json = runCatching {
+        val version = bytes[MAGIC.size].toInt() and 0xFF
+        require(version in 1..VERSION.toInt()) { tr("Файл из более новой версии ryNet — обновите приложение", "File is from a newer ryNet version — update the app") }
+        val json = try {
             GZIPInputStream(ByteArrayInputStream(bytes, MAGIC.size + 1, bytes.size - MAGIC.size - 1)).use { z ->
                 val out = ByteArrayOutputStream()
                 val buf = ByteArray(64 * 1024)
@@ -93,7 +103,11 @@ object Backup {
                 }
                 out.toString(Charsets.UTF_8.name())
             }
-        }.getOrElse { throw IllegalArgumentException(tr("Файл настроек повреждён", "Settings file is corrupted")) }
+        } catch (e: IllegalArgumentException) {
+            throw e
+        } catch (_: Throwable) {
+            throw IllegalArgumentException(tr("Файл настроек повреждён", "Settings file is corrupted"))
+        }
         val o = runCatching { JSONObject(json) }.getOrElse { throw IllegalArgumentException(tr("Файл настроек повреждён", "Settings file is corrupted")) }
         val parts = o.optJSONObject("parts") ?: JSONObject()
         val map = parts.keys().asSequence().mapNotNull { k -> Part.of(k)?.let { p -> parts.optJSONObject(k)?.let { p to it } } }.toMap()
@@ -110,6 +124,11 @@ object Backup {
                 importSubs(ctx, src)
             } else {
                 for (k in p.settingsKeys) if (src.has(k)) merged.put(k, src.get(k))
+                if (p == Part.App) {
+                    src.optJSONObject("chumpyUi")?.let { uiJson ->
+                        dev.yzewe.rynet.ui.chumpy.data.ChumpyUiStore.restoreBackupJson(ctx, uiJson)
+                    }
+                }
             }
         }
         return old to Settings.fromJson(merged)

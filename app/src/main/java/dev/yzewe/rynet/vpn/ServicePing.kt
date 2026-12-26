@@ -69,7 +69,10 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 internal fun RynetService.ping(sub: String, startId: Int, only: String? = null, names: List<String>? = null) {
-    if (names != null && names.isEmpty()) return
+    if (names != null && names.isEmpty()) {
+        if (idle()) stopSelf(startId)
+        return
+    }
     val now = SystemClock.elapsedRealtime()
     if (pinging && now - pingSince < PING_STUCK_MS) return
     pinging = true
@@ -83,7 +86,10 @@ internal fun RynetService.ping(sub: String, startId: Int, only: String? = null, 
             val config = Subs.body(this, sub) ?: error(tr("Нет подписки", "No subscription"))
             val all = Subscription.parse(config).let { if (Subs.split(this, sub)) Subscription.split(it) else it }
             val targets = when {
-                names != null -> all.filter { it.remarks in names }
+                names != null -> {
+                    val want = names.toSet()
+                    all.flatMap { listOf(it) + it.members }.filter { it.remarks in want }.distinctBy { it.remarks }
+                }
                 only == null -> all
                 only.endsWith(Profile.MEMBER_SEP) -> all.byRemarks(only.dropLast(1))?.members.orEmpty()
                 else -> listOfNotNull(all.byRemarks(only))
@@ -94,7 +100,7 @@ internal fun RynetService.ping(sub: String, startId: Int, only: String? = null, 
             }
             val settings = Settings.load(this)
             val live = java.util.concurrent.ConcurrentHashMap<String, Pair<Int, String?>>()
-            var shownAt = 0L
+            val shownAt = java.util.concurrent.atomic.AtomicLong(0L)
             val sink = PingSink { name, ms, error ->
                 live[name] = if (ms >= 0) ms to null else Pings.classify(error ?: "")
                 val cur = this@ping.live
@@ -103,8 +109,9 @@ internal fun RynetService.ping(sub: String, startId: Int, only: String? = null, 
                     publishPing(ms)
                 }
                 val now = android.os.SystemClock.elapsedRealtime()
-                if (gen == pingGen && (now - shownAt >= 150 || live.size == names.size)) {
-                    shownAt = now
+                val prevShown = shownAt.get()
+                if (gen == pingGen && ((now - prevShown >= 150 && shownAt.compareAndSet(prevShown, now)) || live.size == names.size)) {
+                    shownAt.set(now)
                     Pings.publish(
                         this,
                         Pings(

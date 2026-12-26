@@ -135,7 +135,7 @@ internal fun RynetService.watchNetwork() {
     }.onSuccess { netCallback = cb }
 }
 
-internal fun RynetService.lockAlarm(): PendingIntent = PendingIntent.getService(this, 7, Intent(this, RynetService::class.java).setAction(ACTION_LOCK_OFF), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+internal fun RynetService.lockAlarm(): PendingIntent = PendingIntent.getService(this, 17, Intent(this, RynetService::class.java).setAction(ACTION_LOCK_OFF), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
 
 internal fun RynetService.watchLock() {
     if (lockWatch != null) return
@@ -332,6 +332,10 @@ internal fun RynetService.checkWifi() {
             }
             Diag.event(this, "vpn", "state" to "resume", "reason" to action.reason)
             connect(sel, auto = settings.autoSelect)
+        }
+
+        WifiAutomation.Action.ClearPaused -> {
+            disconnect("wifi left no resume")
         }
 
         WifiAutomation.Action.ClearOverride -> {

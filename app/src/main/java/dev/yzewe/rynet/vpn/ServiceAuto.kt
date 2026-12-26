@@ -124,9 +124,24 @@ internal fun RynetService.autoCheck(why: AutoWhy, error: String? = null) {
     if (WhitelistBypass.isActive(this)) return
     val gen = generation
     if (!autoRunning.compareAndSet(false, true)) {
-        if (why != AutoWhy.Periodic) autoAgain = why
+        if (why != AutoWhy.Periodic) {
+            autoAgain = why
+            if (autoRunning.compareAndSet(false, true)) {
+                val pending = autoAgain
+                autoAgain = null
+                if (pending != null) {
+                    autoStartThread(l, gen, pending, error)
+                } else {
+                    autoRunning.set(false)
+                }
+            }
+        }
         return
     }
+    autoStartThread(l, gen, why, error)
+}
+
+private fun RynetService.autoStartThread(l: Live, gen: Int, why: AutoWhy, error: String?) {
     Thread({
         try {
             autoRun(l, gen, why, error)

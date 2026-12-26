@@ -311,9 +311,9 @@ private fun MtuCard(mtu: Int, onChange: (Int) -> Unit) {
     val valid = value != null && value in Settings.MTU_RANGE
     val save by rememberUpdatedState(onChange)
     LaunchedEffect(text) {
-        if (!custom || !valid || value == mtu) return@LaunchedEffect
+        if (!custom || value == null || value !in Settings.MTU_RANGE || value == mtu) return@LaunchedEffect
         delay(400)
-        save(value!!)
+        save(value)
     }
     Column {
         DropdownRow(

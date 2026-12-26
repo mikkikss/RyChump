@@ -185,9 +185,22 @@ class WifiAutomationTest {
             ),
         )
 
-        // 7. autoResume = false -> leaving trusted Wi-Fi does NOT auto-resume
+        // 6b. AnyWifi mode override key "*" overrides any Wi-Fi SSID (even when Android 12+ reveals real SSID later)
         assertEquals(
             WifiAutomation.Action.None,
+            WifiAutomation.decideAction(
+                evaluation = WifiAutomation.TrustEvaluation.Trusted("Home_5G"),
+                vpnActive = true,
+                wifiPaused = false,
+                pausedSsid = null,
+                autoResume = true,
+                manualOverrideKey = "*",
+            ),
+        )
+
+        // 7. autoResume = false -> leaving trusted Wi-Fi clears paused standby cleanly instead of leaving stale notification
+        assertEquals(
+            WifiAutomation.Action.ClearPaused,
             WifiAutomation.decideAction(
                 evaluation = WifiAutomation.TrustEvaluation.Untrusted("cellular"),
                 vpnActive = false,

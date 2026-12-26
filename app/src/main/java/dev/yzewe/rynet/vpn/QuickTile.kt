@@ -6,7 +6,6 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
-import android.net.VpnService
 import android.os.Build
 import android.service.quicksettings.Tile
 import android.service.quicksettings.TileService
@@ -16,6 +15,8 @@ import dev.yzewe.rynet.data.AppIcon
 import dev.yzewe.rynet.data.Status
 import dev.yzewe.rynet.data.Subs
 import dev.yzewe.rynet.data.VpnState
+import dev.yzewe.rynet.data.WhitelistBypass
+import dev.yzewe.rynet.tr
 import dev.yzewe.rynet.ui.HomeActivity
 import dev.yzewe.rynet.ui.chumpy.data.ChumpyUiStore
 import dev.yzewe.rynet.ui.chumpy.data.CustomIconStore
@@ -31,31 +32,39 @@ open class QuickTile : TileService() {
     private var listening = false
 
     override fun onStartListening() {
-        val filter = IntentFilter(VpnState.ACTION).apply { addAction(ACTION_ICON_CHANGED) }
-        ContextCompat.registerReceiver(this, receiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
-        listening = true
+        if (!listening) {
+            val filter = IntentFilter(VpnState.ACTION).apply {
+                addAction(ACTION_ICON_CHANGED)
+                addAction(WhitelistBypass.ACTION)
+            }
+            ContextCompat.registerReceiver(this, receiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
+            listening = true
+        }
         render(VpnState.load(this))
     }
 
     override fun onStopListening() {
-        if (listening) unregisterReceiver(receiver)
+        if (listening) runCatching { unregisterReceiver(receiver) }
         listening = false
     }
 
     override fun onClick() {
-        val state = VpnState.load(this)
-        if (state.status == Status.On || state.status == Status.Connecting) {
-            RynetService.disconnect(this, "tile")
-            render(VpnState(Status.Off))
-            return
+        val action = {
+            val state = VpnState.load(this)
+            if (state.status == Status.On || state.status == Status.Connecting || state.blocked) {
+                RynetService.disconnect(this, "tile")
+                render(VpnState(Status.Off))
+            } else {
+                val sel = Subs.active(this) ?: Subs.selection(this)
+                if (sel == null || RynetService.consent(this) != null) {
+                    openApp()
+                } else {
+                    RynetService.connect(this, sel)
+                    render(VpnState(Status.Connecting, sel.profile))
+                }
+            }
         }
-        val sel = Subs.selection(this)
-        if (sel == null || RynetService.consent(this) != null) {
-            openApp()
-            return
-        }
-        RynetService.connect(this, sel)
-        render(VpnState(Status.Connecting, sel.profile))
+        if (isLocked) unlockAndRun(action) else action()
     }
 
     @SuppressLint("StartActivityAndCollapseDeprecated")
@@ -71,7 +80,7 @@ open class QuickTile : TileService() {
 
     private fun render(state: VpnState) {
         val tile = qsTile ?: return
-        val active = state.status == Status.On || state.status == Status.Connecting
+        val active = state.status == Status.On || state.status == Status.Connecting || state.blocked
         val customMask = if (CustomIconStore.isTrayIconActive(this)) CustomIconStore.loadTrayMaskBitmap(this) else null
         tile.icon = if (customMask != null) {
             android.graphics.drawable.Icon.createWithBitmap(customMask)
@@ -84,10 +93,26 @@ open class QuickTile : TileService() {
         tile.label = ChumpyUiStore.current(this).appBrandTitle.trim().ifEmpty { getString(R.string.app_name) }
         tile.state = if (active) Tile.STATE_ACTIVE else Tile.STATE_INACTIVE
         if (Build.VERSION.SDK_INT >= 29) {
-            tile.subtitle = when (state.status) {
-                Status.Connecting -> getString(R.string.status_connecting)
-                Status.Error -> getString(R.string.status_error)
-                else -> state.profile ?: Subs.selection(this)?.profile
+            val wl = WhitelistBypass.load(this)
+            val pausedSsid = state.wifiPausedSsid
+            val server = state.profile ?: (Subs.active(this) ?: Subs.selection(this))?.profile
+            tile.subtitle = when {
+                state.status == Status.Connecting -> getString(R.string.status_connecting)
+                state.status == Status.Error -> getString(R.string.status_error)
+                state.status == Status.On -> {
+                    val prefix = when {
+                        wl.active && wl.chainActive -> tr("БС→РФ · ", "WL→RU · ")
+                        wl.active -> tr("БС · ", "WL · ")
+                        else -> ""
+                    }
+                    val ping = state.ping.takeIf { it > 0 }?.let { tr(" · $it мс", " · ${it}ms") }.orEmpty()
+                    (prefix + server.orEmpty() + ping).ifBlank { getString(R.string.status_on) }
+                }
+                pausedSsid != null -> {
+                    val ssid = pausedSsid.takeIf { it != "*" }
+                    if (ssid != null) tr("Пауза · $ssid", "Paused · $ssid") else tr("Пауза · Wi-Fi", "Paused · Wi-Fi")
+                }
+                else -> server
             }
         }
         tile.updateTile()

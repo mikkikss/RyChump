@@ -43,6 +43,7 @@ object WifiAutomation {
         data class Pause(val ssid: String?) : Action
         data class UpdatePausedSsid(val ssid: String?) : Action
         data class Resume(val reason: String) : Action
+        data object ClearPaused : Action
         data object ClearOverride : Action
     }
 
@@ -85,6 +86,8 @@ object WifiAutomation {
 
     fun trustKey(ssid: String?): String = normalizeSsid(ssid)?.lowercase() ?: "*"
 
+    fun overrideKey(settings: Settings, evaluation: TrustEvaluation.Trusted): String = if (settings.wifiMode == WifiPauseMode.AnyWifi) "*" else trustKey(evaluation.ssid)
+
     fun evaluate(settings: Settings, snapshot: NetworkSnapshot): TrustEvaluation {
         if (!settings.wifiPause) return TrustEvaluation.Untrusted("disabled")
         return when (snapshot) {
@@ -116,7 +119,7 @@ object WifiAutomation {
         is TrustEvaluation.Trusted -> {
             val key = trustKey(evaluation.ssid)
             when {
-                manualOverrideKey != null && manualOverrideKey == key -> Action.None
+                manualOverrideKey != null && (manualOverrideKey == "*" || manualOverrideKey == key) -> Action.None
                 vpnActive -> Action.Pause(evaluation.ssid)
                 wifiPaused && pausedSsid != evaluation.ssid -> Action.UpdatePausedSsid(evaluation.ssid)
                 else -> Action.None
@@ -125,6 +128,7 @@ object WifiAutomation {
 
         is TrustEvaluation.Untrusted -> when {
             wifiPaused && autoResume -> Action.Resume(evaluation.reason)
+            wifiPaused -> Action.ClearPaused
             manualOverrideKey != null -> Action.ClearOverride
             else -> Action.None
         }
@@ -175,17 +179,19 @@ object WifiAutomation {
             it.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
                 !it.hasTransport(NetworkCapabilities.TRANSPORT_VPN)
         }
-        val wifiCaps = nonVpn.firstOrNull { it.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) }
+        val validated = nonVpn.filter { it.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) }
+        val pool = validated.ifEmpty { nonVpn }
+        val wifiCaps = pool.firstOrNull { it.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) }
         if (wifiCaps != null) {
             return NetworkSnapshot.Wifi(currentSsid(ctx, wifiCaps))
         }
-        if (nonVpn.any { it.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) }) {
+        if (pool.any { it.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) }) {
             return NetworkSnapshot.Other("cellular")
         }
-        if (nonVpn.any { it.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) }) {
+        if (pool.any { it.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) }) {
             return NetworkSnapshot.Other("ethernet")
         }
-        if (nonVpn.isNotEmpty()) {
+        if (pool.isNotEmpty()) {
             return NetworkSnapshot.Other("other")
         }
         return NetworkSnapshot.Offline

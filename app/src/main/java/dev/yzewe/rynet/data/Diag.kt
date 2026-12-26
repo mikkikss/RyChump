@@ -67,18 +67,18 @@ object Diag {
 
     fun size(ctx: Context): Long = dir(ctx).listFiles()?.sumOf { it.length() } ?: 0
 
-    @Volatile private var crashHook = false
+    @Volatile private var crashHandler: Thread.UncaughtExceptionHandler? = null
 
     @Volatile private var crashFlush: (() -> Unit)? = null
 
     @Synchronized
     fun catchCrashes(ctx: Context, flush: (() -> Unit)? = null) {
         if (flush != null) crashFlush = flush
-        if (crashHook) return
-        crashHook = true
+        val current = Thread.getDefaultUncaughtExceptionHandler()
+        if (crashHandler != null && current === crashHandler) return
         val app = ctx.applicationContext
-        val prev = Thread.getDefaultUncaughtExceptionHandler()
-        Thread.setDefaultUncaughtExceptionHandler { t, e ->
+        val prev = current
+        val installed = Thread.UncaughtExceptionHandler { t, e ->
             runCatching {
                 if (recorder != null || Settings.load(app).debugLog) {
                     val stack = e.stackTraceToString().take(16 shl 10)
@@ -100,6 +100,8 @@ object Diag {
                 kotlin.system.exitProcess(10)
             }
         }
+        crashHandler = installed
+        Thread.setDefaultUncaughtExceptionHandler(installed)
     }
 
     fun clearExported(ctx: Context, sent: Map<String, Long>) {

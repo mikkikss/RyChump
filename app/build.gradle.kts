@@ -43,8 +43,8 @@ android {
         applicationId = "io.github.mikkikss.rychump"
         minSdk = coreApi
         targetSdk = 36
-        versionCode = 239
-        versionName = "1.2.3"
+        versionCode = 240
+        versionName = "1.3.0"
         ndk { abiFilters += coreAbi.split(",") }
         manifestPlaceholders["tvLauncher"] = tv.toString()
         resValue("bool", "play", play.toString())

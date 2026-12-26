@@ -14,8 +14,8 @@ class BootReceiver : BroadcastReceiver() {
         if (RynetService.consent(ctx) != null) return
         val sel = Subs.selection(ctx) ?: return
         when {
-            s.hasWifiRule() && (s.autostart || s.wifiAutoResume) -> RynetService.startWifiWatch(ctx)
-            s.autostart -> RynetService.connect(ctx, sel)
+            s.hasWifiRule() && (s.autostart || s.wifiAutoResume) -> runCatching { RynetService.startWifiWatch(ctx) }
+            s.autostart -> runCatching { RynetService.connect(ctx, sel) }
         }
     }
 }

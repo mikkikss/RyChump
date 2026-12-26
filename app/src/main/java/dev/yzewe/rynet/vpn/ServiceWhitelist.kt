@@ -175,7 +175,8 @@ internal fun RynetService.wlResolveOnConnect(requested: Selection, gen: Int, ret
                 return requested to false
             }
             val chosen = picked.chosen ?: pool.first()
-            wlSnapshotActivate(s, prev, chosen, requested, probes, picked.candidates, netName, now, delay)
+            val saved = if (requested in pool) prev.savedServer?.takeIf { it !in pool } ?: requested else requested
+            wlSnapshotActivate(s, prev, chosen, saved, probes, picked.candidates, netName, now, delay)
             if (gen == generation) {
                 Subs.select(this, chosen)
                 VpnState.publish(this, VpnState(Status.Connecting, chosen.profile))
@@ -241,9 +242,24 @@ internal fun RynetService.wlCheck(why: WlWhy) {
     val l = live ?: return
     val gen = generation
     if (!wlRunning.compareAndSet(false, true)) {
-        if (why != WlWhy.Periodic) wlAgain = why
+        if (why != WlWhy.Periodic) {
+            wlAgain = why
+            if (wlRunning.compareAndSet(false, true)) {
+                val pending = wlAgain
+                wlAgain = null
+                if (pending != null) {
+                    wlStartThread(l, gen, pending)
+                } else {
+                    wlRunning.set(false)
+                }
+            }
+        }
         return
     }
+    wlStartThread(l, gen, why)
+}
+
+private fun RynetService.wlStartThread(l: Live, gen: Int, why: WlWhy) {
     Thread({
         try {
             wlRun(l, gen, why)
@@ -340,7 +356,7 @@ private fun RynetService.wlRun(l: Live, gen: Int, why: WlWhy) {
             val held = why != WlWhy.Asked && !failed && poolCurrent != null && SystemClock.elapsedRealtime() < wlHoldUntil
             val netName = prev.network.ifBlank { AutoSelect.network(this, underlying()) }
             when {
-                chosen != current && (!held || poolCurrent == null) -> {
+                chosen != current && !held -> {
                     wlSwitchServer(
                         s,
                         prev,
@@ -665,19 +681,21 @@ internal fun RynetService.wlLook(startId: Int) {
             } else {
                 prev.candidates
             }
-            WhitelistBypass.publish(
-                this,
-                prev.copy(
-                    active = false,
-                    running = false,
-                    mode = mode,
-                    at = System.currentTimeMillis(),
-                    next = 0L,
-                    network = netName,
-                    probes = probes,
-                    candidates = candidates
+            if (live == null && connecting.get() == 0) {
+                WhitelistBypass.publish(
+                    this,
+                    prev.copy(
+                        active = false,
+                        running = false,
+                        mode = mode,
+                        at = System.currentTimeMillis(),
+                        next = 0L,
+                        network = netName,
+                        probes = probes,
+                        candidates = candidates
+                    )
                 )
-            )
+            }
             trimSoon()
         } finally {
             wlRunning.set(false)
@@ -701,12 +719,15 @@ internal fun RynetService.wlHandleSettings(s: Settings) {
     wlLastMode = s.wlMode
     wlLastServers = pool
 
+    var dispatched = false
     when {
         prev.active && (!s.wlEnabled || pool.isEmpty()) -> {
+            dispatched = true
             wlCheck(WlWhy.Settings)
         }
 
         prev.active && (pool != prevServers || prev.activeServer !in pool) -> {
+            dispatched = true
             wlCheck(WlWhy.Settings)
         }
 
@@ -720,15 +741,17 @@ internal fun RynetService.wlHandleSettings(s: Settings) {
         }
 
         prev.active && s.wlMode == WhitelistBypassMode.Auto && prevMode == WhitelistBypassMode.Always -> {
+            dispatched = true
             wlCheck(WlWhy.Settings)
         }
 
         !prev.active && s.wlEnabled && pool.isNotEmpty() &&
             (s.wlMode == WhitelistBypassMode.Always || !prevWasEnabled || prevMode != s.wlMode || pool != prevServers) -> {
+            dispatched = true
             wlCheck(WlWhy.Settings)
         }
     }
-    wlLastChainRules = rulesNow
+    if (!dispatched) wlLastChainRules = rulesNow
 }
 
 internal fun RynetService.wlClearOnDisconnect(restoreSelection: Boolean = true) {

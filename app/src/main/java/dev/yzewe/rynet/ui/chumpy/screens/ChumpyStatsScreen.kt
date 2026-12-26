@@ -1,6 +1,7 @@
 package dev.yzewe.rynet.ui.chumpy.screens
 
 import android.text.format.DateFormat
+import android.widget.Toast
 import androidx.annotation.DrawableRes
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
@@ -109,6 +110,7 @@ import kotlin.math.pow
 import kotlin.math.roundToInt
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 private const val STATS_WINDOW_MILLIS = 15 * 60_000L
@@ -157,7 +159,7 @@ fun ChumpyStatsScreen(
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             val colors = MaterialTheme.colorScheme
-            val headerTimestamp = state.frozenAtMillis ?: state.samples.firstOrNull()?.atMillis
+            val headerTimestamp = state.samples.firstOrNull()?.atMillis ?: state.frozenAtMillis
             val timeFormatted = remember(headerTimestamp) {
                 headerTimestamp?.let {
                     val pattern = if (DateFormat.is24HourFormat(context)) "HH:mm" else "h:mm a"
@@ -191,6 +193,12 @@ fun ChumpyStatsScreen(
             }
         }
 
+        if (tunnelUp || state.sessionDownBytes > 0L || state.sessionUpBytes > 0L) {
+            SessionTelemetryCard(
+                snapshot = state,
+                tunnelUp = tunnelUp,
+            )
+        }
         WeekChartCard(week = state.week)
         TrafficChartCard(
             samples = state.samples,
@@ -201,8 +209,10 @@ fun ChumpyStatsScreen(
         LossChartCard(buckets = state.buckets, tunnelUp = tunnelUp)
 
         var logsOpen by rememberSaveable { mutableStateOf(false) }
+        var logsClearEpoch by remember { mutableIntStateOf(0) }
+        val scope = rememberCoroutineScope()
         val onStage = LocalPageOnStage.current
-        val coreLogs by produceState<String?>(initialValue = null, logsOpen, onStage, tunnelUp) {
+        val coreLogs by produceState<String?>(initialValue = null, logsOpen, onStage, tunnelUp, logsClearEpoch) {
             if (!logsOpen || !onStage) {
                 value = null
                 return@produceState
@@ -221,12 +231,34 @@ fun ChumpyStatsScreen(
             expanded = logsOpen,
             headerRows = listOf {
                 CoreLogsRow(
-                    supporting = coreLogs?.lineSequence()?.lastOrNull()
-                        ?: tr("Логи пока пусты", "No logs recorded yet"),
+                    supporting = when {
+                        !logsOpen -> tr("Нажмите, чтобы открыть логи", "Tap to view core logs")
+                        coreLogs != null -> coreLogs?.lineSequence()?.lastOrNull().orEmpty()
+                        else -> tr("Логи пока пусты", "No logs recorded yet")
+                    },
                     expanded = logsOpen,
+                    hasLogs = !coreLogs.isNullOrBlank(),
                     onToggle = { logsOpen = !logsOpen },
                     onCopy = {
-                        coreLogs?.let { clipboard.setText(AnnotatedString(it)) }
+                        scope.launch {
+                            val text = coreLogs ?: withContext(Dispatchers.IO) {
+                                if (tunnelUp) runCatching { RynetService.flushLog(context) }
+                                Diag.tail(context).takeLast(120).takeIf { it.isNotEmpty() }?.joinToString("\n")
+                            }
+                            if (!text.isNullOrBlank()) {
+                                clipboard.setText(AnnotatedString(text))
+                                Toast.makeText(context, tr("Логи скопированы", "Logs copied"), Toast.LENGTH_SHORT).show()
+                            } else {
+                                Toast.makeText(context, tr("Логи пока пусты", "No logs recorded yet"), Toast.LENGTH_SHORT).show()
+                            }
+                        }
+                    },
+                    onClear = {
+                        scope.launch {
+                            withContext(Dispatchers.IO) { runCatching { Diag.clear(context) } }
+                            logsClearEpoch++
+                            Toast.makeText(context, tr("Логи очищены", "Logs cleared"), Toast.LENGTH_SHORT).show()
+                        }
                     },
                     onOpenDiag = onOpenDiag,
                 )
@@ -247,6 +279,137 @@ private fun formatDuration(millis: Long): String {
         hours < 1 -> "${totalMinutes}m"
         days < 1 -> "${hours}h"
         else -> "${days}d ${hours % 24}h"
+    }
+}
+
+@Composable
+private fun SessionTelemetryCard(
+    snapshot: StatsSnapshot,
+    tunnelUp: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    val colors = MaterialTheme.colorScheme
+    Surface(
+        shape = MaterialTheme.shapes.extraLarge,
+        color = colors.surfaceContainer.withSurfaceOpacity(),
+        modifier = modifier.fillMaxWidth(),
+    ) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                ChartHeader(
+                    icon = R.drawable.chumpy_ic_speed_normal,
+                    title = if (tunnelUp) tr("Текущий сеанс", "Active session") else tr("Последний сеанс", "Last session"),
+                )
+                snapshot.connectedMillis?.takeIf { it > 0L }?.let { dur ->
+                    Text(
+                        text = formatDuration(dur),
+                        style = MaterialTheme.typography.labelLarge,
+                        color = colors.onSurfaceVariant,
+                    )
+                }
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                TelemetryMetricTile(
+                    label = tr("Скачано", "Downloaded"),
+                    value = formatBytes(snapshot.sessionDownBytes),
+                    sub = if (snapshot.peakDownBps > 0L) tr("Пик ${formatRate(snapshot.peakDownBps)}", "Peak ${formatRate(snapshot.peakDownBps)}") else null,
+                    accent = colors.primary,
+                    modifier = Modifier.weight(1f),
+                )
+                TelemetryMetricTile(
+                    label = tr("Отдано", "Uploaded"),
+                    value = formatBytes(snapshot.sessionUpBytes),
+                    sub = if (snapshot.peakUpBps > 0L) tr("Пик ${formatRate(snapshot.peakUpBps)}", "Peak ${formatRate(snapshot.peakUpBps)}") else null,
+                    accent = colors.tertiary,
+                    modifier = Modifier.weight(1f),
+                )
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                TelemetryMetricTile(
+                    label = tr("Соединения", "Connections"),
+                    value = "TCP ${snapshot.tcpActive} · UDP ${snapshot.udpActive}",
+                    sub = null,
+                    accent = colors.secondary,
+                    modifier = Modifier.weight(1f),
+                )
+                TelemetryMetricTile(
+                    label = tr("DNS-запросы", "DNS queries"),
+                    value = snapshot.dnsQueries.toString(),
+                    sub = null,
+                    accent = colors.secondary,
+                    modifier = Modifier.weight(1f),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun TelemetryMetricTile(
+    label: String,
+    value: String,
+    sub: String?,
+    accent: Color,
+    modifier: Modifier = Modifier,
+) {
+    val colors = MaterialTheme.colorScheme
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = colors.surfaceContainerHigh.withSurfaceOpacity(),
+        modifier = modifier,
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(7.dp)
+                        .clip(CircleShape)
+                        .background(accent),
+                )
+                Text(
+                    text = label,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = colors.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            Text(
+                text = value,
+                style = MaterialTheme.typography.titleMedium,
+                color = colors.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            if (sub != null) {
+                Text(
+                    text = sub,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = colors.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
     }
 }
 
@@ -447,7 +610,7 @@ private fun LossChart(buckets: List<LossBucket>, modifier: Modifier = Modifier) 
         val corner = CornerRadius(barWidth / 2)
         buckets.forEach { bucket ->
             val cx = chartW * (bucket.atMillis + BUCKET_MILLIS / 2 - xMin) / span
-            val px = (cx - barWidth / 2).coerceIn(0f, chartW - barWidth)
+            val px = (cx - barWidth / 2).coerceIn(0f, (chartW - barWidth).coerceAtLeast(0f))
             if (bucket.lost > 0) {
                 val fraction = bucket.lost.toFloat() / bucket.sent.coerceAtLeast(1)
                 val height = maxOf(4.dp.toPx(), (chartH - 2.dp.toPx()) * fraction)
@@ -500,7 +663,7 @@ private fun WeekChartCard(week: List<DailyTraffic>, modifier: Modifier = Modifie
                     )
                 }
             }
-            val today = remember { LocalDate.now() }
+            val today = remember(week) { LocalDate.now() }
             val days = remember(week, today) {
                 (6 downTo 0).map { offset ->
                     val day = today.minusDays(offset.toLong())
@@ -706,8 +869,10 @@ private fun Path.smoothThrough(points: List<Offset>) {
 private fun CoreLogsRow(
     supporting: String,
     expanded: Boolean,
+    hasLogs: Boolean,
     onToggle: () -> Unit,
     onCopy: () -> Unit,
+    onClear: () -> Unit,
     onOpenDiag: () -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
@@ -719,6 +884,9 @@ private fun CoreLogsRow(
     var copyTaps by remember { mutableIntStateOf(0) }
     val copySource = remember { MutableInteractionSource() }
     val copyPressed by copySource.collectIsPressedAsState()
+    var clearTaps by remember { mutableIntStateOf(0) }
+    val clearSource = remember { MutableInteractionSource() }
+    val clearPressed by clearSource.collectIsPressedAsState()
     val diagSource = remember { MutableInteractionSource() }
     val diagPressed by diagSource.collectIsPressedAsState()
     var diagTaps by remember { mutableIntStateOf(0) }
@@ -728,12 +896,18 @@ private fun CoreLogsRow(
         animationSpec = motion.defaultEffectsSpec(),
         label = "copy tile container",
     )
+    val clearContainer by animateColorAsState(
+        targetValue = if (clearPressed) lerp(resting, colors.onSurface, 0.1f) else resting,
+        animationSpec = motion.defaultEffectsSpec(),
+        label = "clear tile container",
+    )
     val diagContainer by animateColorAsState(
         targetValue = if (diagPressed) lerp(resting, colors.onSurface, 0.1f) else resting,
         animationSpec = motion.defaultEffectsSpec(),
         label = "diag tile container",
     )
     val copyLabel = tr("Скопировать логи", "Copy logs")
+    val clearLabel = tr("Очистить логи", "Clear logs")
     val diagLabel = tr("Диагностика", "Diagnostics")
     Row(
         modifier = Modifier
@@ -747,7 +921,7 @@ private fun CoreLogsRow(
                 onToggle()
             }
             .padding(horizontal = 16.dp, vertical = 16.dp),
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(Modifier.weight(1f)) {
@@ -765,12 +939,41 @@ private fun CoreLogsRow(
             )
         }
         val tileShape = RoundedCornerShape(16.dp)
+        if (hasLogs) {
+            Surface(
+                shape = tileShape,
+                color = clearContainer,
+                contentColor = colors.onSecondaryContainer,
+                modifier = Modifier
+                    .size(44.dp)
+                    .pressBounce(clearPressed, clearTaps)
+                    .clip(tileShape)
+                    .combinedClickable(
+                        interactionSource = clearSource,
+                        indication = LocalIndication.current,
+                        role = Role.Button,
+                    ) {
+                        poke()
+                        clearTaps++
+                        onClear()
+                    }
+                    .semantics { contentDescription = clearLabel },
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        painter = painterResource(R.drawable.chumpy_ic_delete),
+                        contentDescription = null,
+                        modifier = Modifier.size(22.dp),
+                    )
+                }
+            }
+        }
         Surface(
             shape = tileShape,
             color = diagContainer,
             contentColor = colors.onSecondaryContainer,
             modifier = Modifier
-                .size(48.dp)
+                .size(44.dp)
                 .pressBounce(diagPressed, diagTaps)
                 .clip(tileShape)
                 .combinedClickable(
@@ -788,7 +991,7 @@ private fun CoreLogsRow(
                 Icon(
                     painter = painterResource(R.drawable.chumpy_ic_tune),
                     contentDescription = null,
-                    modifier = Modifier.size(24.dp),
+                    modifier = Modifier.size(22.dp),
                 )
             }
         }
@@ -797,7 +1000,7 @@ private fun CoreLogsRow(
             color = copyContainer,
             contentColor = colors.onSecondaryContainer,
             modifier = Modifier
-                .size(48.dp)
+                .size(44.dp)
                 .pressBounce(copyPressed, copyTaps)
                 .clip(tileShape)
                 .combinedClickable(
@@ -815,7 +1018,7 @@ private fun CoreLogsRow(
                 Icon(
                     painter = painterResource(R.drawable.chumpy_ic_content_copy),
                     contentDescription = null,
-                    modifier = Modifier.size(24.dp),
+                    modifier = Modifier.size(22.dp),
                 )
             }
         }

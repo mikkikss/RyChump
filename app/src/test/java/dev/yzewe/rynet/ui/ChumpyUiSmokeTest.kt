@@ -1358,4 +1358,138 @@ class ChumpyUiSmokeTest {
         rule.mainClock.advanceTimeBy(150)
         assertEquals(m2.remarks, selectedProfile?.remarks)
     }
+
+    @Test
+    fun searchMatchesBalancerMembersAndSortsMembersByPing() {
+        val slow = Profile(
+            remarks = "nl${Profile.MEMBER_SEP}1",
+            name = "Amsterdam Slow",
+            flag = "🇳🇱",
+            group = Group.Main,
+            kind = "VLESS",
+            supported = true,
+            hosts = listOf("nl1.example.com"),
+        )
+        val fast = Profile(
+            remarks = "nl${Profile.MEMBER_SEP}2",
+            name = "Rotterdam Fast",
+            flag = "🇳🇱",
+            group = Group.Main,
+            kind = "XHTTP",
+            supported = true,
+            hosts = listOf("nl2.example.com"),
+        )
+        val balancer = Profile(
+            remarks = "nl",
+            name = "Нидерланды",
+            flag = "🇳🇱",
+            group = Group.Main,
+            kind = "Balancer",
+            supported = true,
+            hosts = listOf("nl1.example.com", "nl2.example.com"),
+            members = listOf(slow, fast),
+        )
+        val sections = listOf(dev.yzewe.rynet.data.Section("Main", listOf(balancer)))
+
+        val found = search(sections, "Rotterdam")
+        assertEquals(1, found.size)
+        assertEquals("nl", found.first().items.first().remarks)
+
+        val ordered = sorted(sections, dev.yzewe.rynet.data.ServerSort.Ping, mapOf(slow.remarks to 180, fast.remarks to 42))
+        assertEquals(listOf(fast.remarks, slow.remarks), ordered.first().items.first().members.map { it.remarks })
+    }
+
+    @Test
+    fun aboutScreenDisplaysGitHubUpdaterAndStatsMergesTraffic() {
+        val merged = dev.yzewe.rynet.ui.chumpy.screens.ChumpyStatsCollector.mergeDayTraffic(
+            week = listOf(dev.yzewe.rynet.ui.chumpy.data.DailyTraffic(100L, 1000L, 500L)),
+            epochDay = 100L,
+            addRx = 2000L,
+            addTx = 300L,
+        )
+        assertEquals(1, merged.size)
+        assertEquals(3000L, merged[0].rx)
+        assertEquals(800L, merged[0].tx)
+
+        rule.setContent {
+            ChumpyTheme(ChumpyUiSettings(themeMode = ThemeMode.Dark)) {
+                ChumpyAboutScreen(
+                    vpnStatus = Status.Off,
+                    onOpenDiag = {},
+                    onOpenBackup = {},
+                )
+            }
+        }
+        rule.onNodeWithText("Проверить обновления").assertIsDisplayed()
+        rule.onNodeWithText("GitHub Releases · mikkikss/RyChump").assertIsDisplayed()
+    }
+
+    @Test
+    fun serversScreenHidesTimedOutAndFailedServersWhenFilterActive() {
+        val alive = Profile(
+            remarks = "fi-ok",
+            name = "Финляндия",
+            flag = "🇫🇮",
+            group = Group.Main,
+            kind = "VLESS",
+            supported = true,
+            hosts = listOf("fi.example.com"),
+        )
+        val dead = Profile(
+            remarks = "us-dead",
+            name = "США Мёртвый",
+            flag = "🇺🇸",
+            group = Group.Main,
+            kind = "VLESS",
+            supported = true,
+            hosts = listOf("us.example.com"),
+        )
+        val sub = Sub("sub1", SubInfo("https://example.com/sub", "MainSub", 0L, 0L, 0L, 0L, 1L, null))
+        rule.setContent {
+            ChumpyTheme(ChumpyUiSettings(themeMode = ThemeMode.Dark)) {
+                ChumpyServersScreen(
+                    subs = listOf(sub),
+                    shownSubId = "sub1",
+                    selection = Selection("sub1", "fi-ok"),
+                    profiles = listOf(alive, dead),
+                    pings = mapOf("fi-ok" to 55, "us-dead" to dev.yzewe.rynet.data.Pings.TIMEOUT),
+                    pingErrors = emptyMap(),
+                    pinging = false,
+                    pingProgress = 0 to 0,
+                    waiting = { false },
+                    refreshingIds = emptySet(),
+                    tunnelUp = false,
+                    settings = Settings(),
+                    iconEpoch = 0,
+                    onShowSub = {},
+                    onRefreshSub = {},
+                    onEditSub = {},
+                    onCopyAllServers = {},
+                    onRemoveDead = {},
+                    onDeleteSub = {},
+                    onOpenSubRules = {},
+                    onAddInput = { _, _ -> },
+                    onSelectProfile = { _, _ -> },
+                    onPingSub = { _, _ -> },
+                    onPingOne = { _, _ -> },
+                    onStopPing = {},
+                    onSpeedTest = {},
+                    onTogglePin = { _, _, _ -> },
+                    onSetChainEntry = {},
+                    onOpenAutoWhy = {},
+                    onToggleAuto = {},
+                    onUpdateSettings = {},
+                    onDisconnect = {},
+                    serverPrefs = null,
+                    localEdit = null,
+                )
+            }
+        }
+        rule.onNodeWithText("США Мёртвый").assertIsDisplayed()
+        rule.onNodeWithText(" · таймаут").assertIsDisplayed()
+        rule.onNodeWithText("Скрыть мёртвые (1)").assertIsDisplayed().performClick()
+        rule.waitForIdle()
+        assertEquals(0, rule.onAllNodesWithText("США Мёртвый").fetchSemanticsNodes().size)
+        rule.onNodeWithText("Финляндия").assertIsDisplayed()
+    }
 }

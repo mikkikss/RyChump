@@ -3,6 +3,7 @@ package dev.yzewe.rynet.data
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import dev.yzewe.rynet.Lang
 import dev.yzewe.rynet.tr
 import java.io.File
 import java.net.HttpURLConnection
@@ -12,6 +13,9 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 object Update {
+    const val GITHUB_REPO = "mikkikss/RyChump"
+    const val GITHUB_RELEASES_PAGE = "https://github.com/$GITHUB_REPO/releases"
+    private const val GITHUB_LATEST_API = "https://api.github.com/repos/$GITHUB_REPO/releases/latest"
     private const val BASE = "${Endpoints.DOWNLOADS}/android/"
     private const val CHECK_MS = 20_000L
     private const val DOWNLOAD_MS = 600_000L
@@ -21,6 +25,7 @@ object Update {
     private const val RELEASES = "${Endpoints.API}/v1/releases"
     private const val MAX_API = 256 * 1024
     private const val MAX_NEWS = 4000
+    private const val MAX_REDIRECTS = 5
 
     class Release(val version: String, val build: Long, val url: String, val sha256: String? = null, val bytes: Long = 0) {
         var news: News? = null
@@ -36,6 +41,7 @@ object Update {
 
     private val FILE = Regex("""ryNet-(\d{1,4}(?:\.\d{1,4}){1,3})-(\d{1,9})(?:-(legacy|tv))?\.apk""")
     private val HASH = Regex("""/releases/([0-9a-fA-F]{64})/""")
+    private val VERSION_TAG = Regex("""^v?(\d{1,4}(?:\.\d{1,4}){1,3})$""")
 
     fun parseLocation(location: String, base: String): Release? {
         val url = runCatching { URI(base).resolve(location.trim()) }.getOrNull() ?: return null
@@ -89,6 +95,99 @@ object Update {
         return News(text, link)
     }
 
+    fun parseGitHubRelease(body: String, ru: Boolean = Lang.ru): Release? {
+        val root = runCatching { JSONObject(body) }.getOrNull() ?: return null
+        if (root.optBoolean("draft", false) || root.optBoolean("prerelease", false)) return null
+        val rawTag = (root.opt("tag_name") as? String)?.trim() ?: return null
+        val version = VERSION_TAG.matchEntire(rawTag)?.groupValues?.get(1) ?: return null
+        val assets = root.optJSONArray("assets") ?: return null
+
+        var picked: JSONObject? = null
+        var fallback: JSONObject? = null
+        for (i in 0 until assets.length()) {
+            val a = assets.optJSONObject(i) ?: continue
+            val name = (a.opt("name") as? String)?.trim().orEmpty()
+            if (!name.endsWith(".apk", ignoreCase = true)) continue
+            if (name.startsWith("RyChump", ignoreCase = true)) {
+                picked = a
+                break
+            }
+            if (fallback == null) fallback = a
+        }
+        val asset = picked ?: fallback ?: return null
+        val assetName = (asset.opt("name") as? String)?.trim().orEmpty()
+        val downloadUrl = (asset.opt("browser_download_url") as? String)?.trim() ?: return null
+        if (!isTrustedGitHubUrl(downloadUrl)) return null
+        val size = (asset.opt("size") as? Number)?.toLong() ?: 0L
+        if (size < 0L || size > MAX_APK) return null
+
+        val notesRaw = (root.opt("body") as? String).orEmpty()
+        val sha = extractChecksum(notesRaw, assetName)
+        val htmlUrl = (root.opt("html_url") as? String)?.trim()?.takeIf { isTrustedGitHubPage(it) }
+        val notesText = extractLocalizedNotes(notesRaw, ru)
+
+        return Release(version, 0L, downloadUrl, sha, size).apply {
+            if (notesText.isNotEmpty() || htmlUrl != null) {
+                news = News(notesText, htmlUrl)
+            }
+        }
+    }
+
+    internal fun extractChecksum(body: String, assetName: String): String? {
+        if (body.isBlank()) return null
+        if (assetName.isNotBlank()) {
+            val named = Regex("""\b([0-9a-fA-F]{64})\s+\*?${Regex.escape(assetName)}\b""", RegexOption.IGNORE_CASE)
+            named.find(body)?.groupValues?.get(1)?.lowercase()?.let { return it }
+        }
+        val sectionIdx = Regex("""(?im)^#{1,4}\s*.*(checksum|sha-?256).*$""").find(body)?.range?.first ?: return null
+        return Regex("""\b([0-9a-fA-F]{64})\b""").find(body.substring(sectionIdx))?.groupValues?.get(1)?.lowercase()
+    }
+
+    internal fun extractLocalizedNotes(raw: String, ru: Boolean): String {
+        if (raw.isBlank()) return ""
+        val normalized = raw.replace("\r\n", "\n").replace('\r', '\n')
+        val withoutChecksums = Regex("""(?im)^#{1,4}\s*.*(checksum|sha-?256).*$""")
+            .find(normalized)
+            ?.let { normalized.substring(0, it.range.first) }
+            ?: normalized
+        val engMatch = Regex("""(?im)^#{1,3}\s*English\s*$""").find(withoutChecksums)
+        val section = if (engMatch != null) {
+            if (ru) {
+                withoutChecksums.substring(0, engMatch.range.first)
+            } else {
+                withoutChecksums.substring(engMatch.range.last + 1)
+            }
+        } else {
+            withoutChecksums
+        }
+        val cleaned = section.lines()
+            .filterNot { line ->
+                val t = line.trim()
+                t == "---" || t == "***" || t.startsWith("```")
+            }
+            .joinToString("\n") { line ->
+                line.replace(Regex("""^#{1,4}\s+"""), "")
+                    .replace(Regex("""^\s*[-*]\s+"""), "• ")
+                    .replace(Regex("""\*\*(.+?)\*\*"""), "$1")
+                    .replace("`", "")
+            }
+        return cleanNews(cleaned)
+    }
+
+    private fun isTrustedGitHubUrl(link: String): Boolean {
+        val u = runCatching { URI(link) }.getOrNull() ?: return false
+        val host = u.host?.lowercase() ?: return false
+        val hostOk = host == "github.com" || host == "objects.githubusercontent.com" || host == "release-assets.githubusercontent.com" || host.endsWith(".githubusercontent.com")
+        return u.scheme == "https" && hostOk && u.port == -1 && u.rawUserInfo == null
+    }
+
+    private fun isTrustedGitHubPage(link: String): Boolean {
+        val u = runCatching { URI(link) }.getOrNull() ?: return false
+        return u.scheme == "https" && u.host?.equals("github.com", ignoreCase = true) == true &&
+            u.port == -1 && u.rawUserInfo == null &&
+            u.rawPath?.startsWith("/$GITHUB_REPO/", ignoreCase = true) == true
+    }
+
     private fun cleanNews(raw: String): String {
         val s = raw.replace("\r\n", "\n").replace('\r', '\n').filter { it == '\n' || !it.isISOControl() }.trim()
         return if (s.length > MAX_NEWS) s.take(MAX_NEWS).trimEnd() + "…" else s
@@ -119,24 +218,48 @@ object Update {
 
     private fun installedBuild(ctx: Context): Long = runCatching { androidx.core.content.pm.PackageInfoCompat.getLongVersionCode(ctx.packageManager.getPackageInfo(ctx.packageName, 0)) }.getOrDefault(0L)
 
-    private fun trackOf(ctx: Context): String = track(ctx.packageManager.hasSystemFeature("android.software.leanback"), android.os.Build.VERSION.SDK_INT, android.os.Build.SUPPORTED_ABIS)
-
-    private fun open(ctx: Context, url: String, redirects: Boolean = true): HttpURLConnection {
+    private fun open(ctx: Context, url: String, redirects: Boolean = true, githubApi: Boolean = false): HttpURLConnection {
         val conn = URL(url).openConnection() as HttpURLConnection
         conn.connectTimeout = 15_000
         conn.readTimeout = 20_000
         conn.instanceFollowRedirects = redirects
-        conn.setRequestProperty("User-Agent", "ryNet/${installed(ctx)} (Android ${android.os.Build.VERSION.RELEASE})")
+        conn.setRequestProperty("User-Agent", "RyChump/${installed(ctx)} (Android ${android.os.Build.VERSION.RELEASE})")
+        if (githubApi) {
+            conn.setRequestProperty("Accept", "application/vnd.github+json")
+            conn.setRequestProperty("X-GitHub-Api-Version", "2022-11-28")
+        }
         return conn
     }
 
-    private fun failed(code: Int) = java.io.IOException(tr("Сайт ответил $code", "The site responded with $code"))
+    private fun openFollowingHttpsRedirects(ctx: Context, startUrl: String): HttpURLConnection {
+        var current = startUrl
+        repeat(MAX_REDIRECTS + 1) { hop ->
+            val conn = open(ctx, current, redirects = false)
+            val code = try {
+                withDeadline(conn, CHECK_MS) { conn.responseCode }
+            } catch (e: Exception) {
+                conn.disconnect()
+                throw e
+            }
+            if (code !in 301..308) return conn
+            val location = conn.getHeaderField("Location")
+            conn.disconnect()
+            if (location.isNullOrBlank() || hop == MAX_REDIRECTS) throw failed(code)
+            val resolved = URI(current).resolve(location.trim()).toString()
+            require(isTrustedGitHubUrl(resolved)) { tr("Недоверенный редирект при загрузке", "Untrusted redirect during download") }
+            current = resolved
+        }
+        throw failed(302)
+    }
 
-    private fun fetch(ctx: Context, api: String): String? {
-        val conn = open(ctx, api)
+    private fun failed(code: Int) = java.io.IOException(tr("GitHub ответил $code", "GitHub responded with $code"))
+
+    private fun fetchGitHubLatest(ctx: Context): String {
+        val conn = open(ctx, GITHUB_LATEST_API, githubApi = true)
         return try {
             withDeadline(conn, CHECK_MS) { d ->
-                if (conn.responseCode != 200) return@withDeadline null
+                val code = conn.responseCode
+                if (code != 200) throw failed(code)
                 d.wrap(conn.inputStream).use { input ->
                     val out = java.io.ByteArrayOutputStream()
                     val buf = ByteArray(16 * 1024)
@@ -144,49 +267,29 @@ object Update {
                         val n = input.read(buf)
                         if (n < 0) break
                         out.write(buf, 0, n)
-                        if (out.size() > MAX_API) return@withDeadline null
+                        require(out.size() <= MAX_API) { tr("Слишком большой ответ сервера", "Server response is too large") }
                     }
                     out.toString("UTF-8")
                 }
             }
-        } catch (_: Exception) {
-            null
         } finally {
             conn.disconnect()
         }
-    }
-
-    private fun Release.withNews(ctx: Context): Release {
-        news = runCatching { fetch(ctx, RELEASES)?.let { parseNews(it, this) } }.getOrNull()
-        return this
     }
 
     fun check(ctx: Context): Release? {
-        val track = trackOf(ctx)
-        val api = fetch(ctx, API)?.let { parseDownloads(it, track) }
-        if (api != null) return api.takeIf { isNewer(it.version, it.build, installed(ctx), installedBuild(ctx)) }?.withNews(ctx)
-        val url = "$BASE${if (track.isEmpty()) "" else "$track/"}latest.apk"
-        val conn = open(ctx, url, redirects = false)
-        conn.requestMethod = "HEAD"
-        try {
-            val location = withDeadline(conn, CHECK_MS) {
-                if (conn.responseCode !in 301..308) throw failed(conn.responseCode)
-                conn.getHeaderField("Location")
-            }
-            val release = location?.let { parseLocation(it, url) }
-                ?: error(tr("Не удалось определить версию на сервере", "Couldn't determine the version on the server"))
-            return release.takeIf { isNewer(it.version, it.build, installed(ctx), installedBuild(ctx)) }?.withNews(ctx)
-        } finally {
-            conn.disconnect()
-        }
+        val body = fetchGitHubLatest(ctx)
+        val release = parseGitHubRelease(body, Lang.ru)
+            ?: error(tr("Не удалось разобрать релиз на GitHub", "Couldn't parse the GitHub release"))
+        return release.takeIf { isNewer(it.version, it.build, installed(ctx), installedBuild(ctx)) }
     }
 
     fun download(ctx: Context, release: Release, onProgress: (Float) -> Unit): File {
         val dir = File(ctx.cacheDir, "update").apply { mkdirs() }
         dir.listFiles()?.forEach { it.delete() }
-        val file = File(dir, "rynet-${release.version}-${release.build}.apk")
+        val file = File(dir, "RyChump-${release.version}.apk")
         val sha = java.security.MessageDigest.getInstance("SHA-256")
-        val conn = open(ctx, release.url)
+        val conn = openFollowingHttpsRedirects(ctx, release.url)
         try {
             withDeadline(conn, DOWNLOAD_MS) { d ->
                 if (conn.responseCode != 200) throw failed(conn.responseCode)

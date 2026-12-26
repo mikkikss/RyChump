@@ -163,6 +163,7 @@ object Subs {
         SubIcon.remove(ctx, id)
         Pings.forget(ctx, id)
         Countries.forget(ctx, id)
+        setSplit(ctx, id, false)
         if (selection(ctx)?.sub == id) Store.delete(ctx, SELECTION)
         lastAll(ctx).takeIf { it.has(id) }?.let { o ->
             o.remove(id)
@@ -186,7 +187,7 @@ object Subs {
         Store.write(ctx, SELECTION, JSONObject().put("sub", sel.sub).put("profile", sel.profile).toString())
         val all = lastAll(ctx)
         val keepPrev = prev != null && prev.sub != sel.sub && !all.has(prev.sub)
-        if (keepPrev) all.put(prev!!.sub, prev.profile)
+        if (prev != null && keepPrev) all.put(prev.sub, prev.profile)
         if (keepPrev || all.optString(sel.sub) != sel.profile) Store.write(ctx, LAST, all.put(sel.sub, sel.profile).toString())
         ToggleWidget.refresh(ctx)
     }

@@ -6,7 +6,7 @@ import android.appwidget.AppWidgetProvider
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
-import android.net.VpnService
+import android.graphics.Color
 import android.service.quicksettings.TileService
 import android.widget.RemoteViews
 import dev.yzewe.rynet.R
@@ -14,6 +14,8 @@ import dev.yzewe.rynet.data.AppIcon
 import dev.yzewe.rynet.data.Status
 import dev.yzewe.rynet.data.Subs
 import dev.yzewe.rynet.data.VpnState
+import dev.yzewe.rynet.data.WhitelistBypass
+import dev.yzewe.rynet.tr
 import dev.yzewe.rynet.ui.HomeActivity
 import dev.yzewe.rynet.vpn.RynetService
 
@@ -32,7 +34,12 @@ open class ToggleWidget : AppWidgetProvider() {
             RynetService.disconnect(ctx, "widget")
             return
         }
-        Subs.selection(ctx)?.let { RynetService.connect(ctx, it) }
+        val sel = Subs.active(ctx) ?: Subs.selection(ctx)
+        if (sel == null || RynetService.consent(ctx) != null) {
+            ctx.startActivity(Intent(ctx, HomeActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            return
+        }
+        RynetService.connect(ctx, sel)
     }
 
     companion object {
@@ -40,23 +47,32 @@ open class ToggleWidget : AppWidgetProvider() {
 
         internal fun views(ctx: Context): RemoteViews {
             val s = VpnState.load(ctx)
+            val wl = WhitelistBypass.load(ctx)
             val on = s.status == Status.On
             val busy = s.status == Status.Connecting
+            val pausedSsid = s.wifiPausedSsid.takeIf { !on && !busy }
             val v = RemoteViews(ctx.packageName, R.layout.widget_toggle)
             v.setInt(R.id.widget_root, "setBackgroundResource", if (on) R.drawable.widget_bg_on else R.drawable.widget_bg_off)
             v.setInt(R.id.widget_badge, "setBackgroundResource", if (on) R.drawable.widget_badge_on else R.drawable.widget_badge_off)
             v.setTextViewText(
                 R.id.widget_title,
-                ctx.getString(
-                    when {
-                        on -> R.string.status_on
-                        busy -> R.string.status_connecting
-                        else -> R.string.status_off
-                    }
-                )
+                when {
+                    on && wl.active && wl.chainActive -> tr("БС → РФ", "WL → RU")
+                    on && wl.active -> tr("Обход БС", "WL bypass")
+                    on -> ctx.getString(R.string.status_on)
+                    busy -> ctx.getString(R.string.status_connecting)
+                    pausedSsid != null -> tr("Пауза · Wi-Fi", "Paused · Wi-Fi")
+                    else -> ctx.getString(R.string.status_off)
+                }
             )
-            val server = (s.profile ?: Subs.selection(ctx)?.profile).orEmpty()
-            v.setTextViewText(R.id.widget_subtitle, server)
+            val activeSelection = Subs.active(ctx) ?: Subs.selection(ctx)
+            val server = (s.profile ?: activeSelection?.profile).orEmpty()
+            val subtitle = when {
+                pausedSsid != null && pausedSsid != "*" -> pausedSsid
+                on && s.ping > 0 && server.isNotEmpty() -> "$server · ${tr("${s.ping} мс", "${s.ping}ms")}"
+                else -> server
+            }
+            v.setTextViewText(R.id.widget_subtitle, subtitle)
             v.setTextColor(R.id.widget_title, ctx.getColor(if (on) R.color.widget_on_fg else R.color.widget_off_fg))
             v.setTextColor(R.id.widget_subtitle, ctx.getColor(if (on) R.color.widget_on_fg2 else R.color.widget_off_fg2))
             val customBmp = if (dev.yzewe.rynet.ui.chumpy.data.CustomIconStore.isTrayIconActive(ctx)) {
@@ -65,12 +81,13 @@ open class ToggleWidget : AppWidgetProvider() {
                 null
             }
             if (customBmp != null) {
+                v.setInt(R.id.widget_icon, "setColorFilter", Color.TRANSPARENT)
                 v.setImageViewBitmap(R.id.widget_icon, customBmp)
             } else {
                 v.setImageViewResource(R.id.widget_icon, if (on || busy) AppIcon.notif(ctx) else AppIcon.notifOff(ctx))
                 v.setInt(R.id.widget_icon, "setColorFilter", ctx.getColor(if (on) R.color.widget_badge_on_fg else R.color.widget_badge_off_fg))
             }
-            val needsApp = !on && !busy && (Subs.selection(ctx) == null || dev.yzewe.rynet.vpn.RynetService.consent(ctx) != null)
+            val needsApp = !on && !busy && (activeSelection == null || RynetService.consent(ctx) != null)
             val click = if (needsApp) {
                 PendingIntent.getActivity(ctx, 0, Intent(ctx, HomeActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
             } else {

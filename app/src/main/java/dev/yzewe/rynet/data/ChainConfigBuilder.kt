@@ -893,7 +893,7 @@ object ChainConfigBuilder {
         val parentRemarks = Profile.parentOf(remarks)
         return deduped.firstOrNull { it.first == remarks && it.second != null }?.second
             ?: parentRemarks?.let { p -> deduped.firstOrNull { it.first == p && it.second != null }?.second }
-            ?: deduped.mapNotNull { it.second }.singleOrNull()
+            ?: deduped.takeIf { it.size == 1 }?.firstOrNull()?.second
     }
 
     private fun extractLinkRemark(link: String): String {

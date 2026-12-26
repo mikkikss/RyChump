@@ -100,4 +100,73 @@ class BackupTest {
         assertEquals(listOf("domain\u001fgosuslugi.ru"), restored.wlChainRuleKeys)
         assertEquals(true, restored.wlChainSmartRu)
     }
+
+    @Test
+    fun onlySubsPrunesChainPinsAndPerServerDns() {
+        val s = Settings(
+            chain = true,
+            chainSub = "gone",
+            chainProfile = "Entry",
+            pins = mapOf("gone" to listOf("A"), "keep" to listOf("B")),
+            perServerDns = mapOf("gone" to mapOf("A" to "1.1.1.1"), "keep" to mapOf("B" to "8.8.8.8")),
+        )
+        val pruned = s.onlySubs(setOf("keep"))
+        assertEquals(false, pruned.chain)
+        assertEquals("", pruned.chainSub)
+        assertEquals("", pruned.chainProfile)
+        assertEquals(mapOf("keep" to listOf("B")), pruned.pins)
+        assertEquals(mapOf("keep" to mapOf("B" to "8.8.8.8")), pruned.perServerDns)
+    }
+
+    @Test
+    fun backupPreservesAutoSelectTuningAndAppKeys() {
+        val saved = Settings(
+            autoSkipSubs = listOf("sub-x"),
+            autoSkip = mapOf("sub-1" to listOf("Bad")),
+            autoPins = false,
+            autoMargin = 80,
+            autoSpeed = false,
+            autoSaveData = true,
+            autoNotify = false,
+            grid = ServerGrid.Two,
+            homeBg = HomeBg.Smooth,
+            remoteControl = true,
+        )
+        Settings.save(ctx, saved)
+        val file = Backup.export(ctx, setOf(Backup.Part.Ping, Backup.Part.App), "full")
+        Settings.save(ctx, Settings())
+        val (_, restored) = Backup.apply(ctx, Backup.read(file), setOf(Backup.Part.Ping, Backup.Part.App))
+        assertEquals(listOf("sub-x"), restored.autoSkipSubs)
+        assertEquals(mapOf("sub-1" to listOf("Bad")), restored.autoSkip)
+        assertEquals(false, restored.autoPins)
+        assertEquals(80, restored.autoMargin)
+        assertEquals(false, restored.autoSpeed)
+        assertEquals(true, restored.autoSaveData)
+        assertEquals(false, restored.autoNotify)
+        assertEquals(ServerGrid.Two, restored.grid)
+        assertEquals(HomeBg.Smooth, restored.homeBg)
+        assertEquals(true, restored.remoteControl)
+    }
+
+    @Test
+    fun backupPreservesChumpyUiCustomization() {
+        dev.yzewe.rynet.ui.chumpy.data.ChumpyUiStore.update(ctx) {
+            it.copy(
+                accent = dev.yzewe.rynet.ui.chumpy.data.Accent.VIOLET,
+                appBrandTitle = "MyChump",
+                connectButtonStyle = dev.yzewe.rynet.ui.chumpy.data.ConnectButtonStyle.QUANTUM_CORE,
+                connectAnimationStyle = dev.yzewe.rynet.ui.chumpy.data.ConnectAnimationStyle.EXPLOSION,
+            )
+        }
+        val file = Backup.export(ctx, setOf(Backup.Part.App), "ui")
+        dev.yzewe.rynet.ui.chumpy.data.ChumpyUiStore.update(ctx) {
+            dev.yzewe.rynet.ui.chumpy.data.ChumpyUiSettings()
+        }
+        Backup.apply(ctx, Backup.read(file), setOf(Backup.Part.App))
+        val restored = dev.yzewe.rynet.ui.chumpy.data.ChumpyUiStore.current(ctx)
+        assertEquals(dev.yzewe.rynet.ui.chumpy.data.Accent.VIOLET, restored.accent)
+        assertEquals("MyChump", restored.appBrandTitle)
+        assertEquals(dev.yzewe.rynet.ui.chumpy.data.ConnectButtonStyle.QUANTUM_CORE, restored.connectButtonStyle)
+        assertEquals(dev.yzewe.rynet.ui.chumpy.data.ConnectAnimationStyle.EXPLOSION, restored.connectAnimationStyle)
+    }
 }

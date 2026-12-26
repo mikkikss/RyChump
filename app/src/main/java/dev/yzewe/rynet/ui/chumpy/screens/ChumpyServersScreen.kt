@@ -7,6 +7,7 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.net.Uri
 import android.text.format.DateFormat
+import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
@@ -152,6 +153,8 @@ import dev.yzewe.rynet.ui.chumpy.data.FlagStyle
 import dev.yzewe.rynet.ui.chumpy.theme.LocalUiSettings
 import dev.yzewe.rynet.ui.chumpy.wallpapers.ReportBarCoverage
 import dev.yzewe.rynet.ui.chumpy.wallpapers.withSurfaceOpacity
+import dev.yzewe.rynet.ui.matchesOwn
+import dev.yzewe.rynet.ui.queryWords
 import dev.yzewe.rynet.ui.search
 import dev.yzewe.rynet.ui.sorted
 import dev.yzewe.rynet.ui.time
@@ -212,10 +215,14 @@ fun ChumpyServersScreen(
     var chooserOpen by rememberSaveable { mutableStateOf(false) }
     var searchOpen by rememberSaveable { mutableStateOf(false) }
     var searchQuery by rememberSaveable { mutableStateOf("") }
+    var hideFailed by rememberSaveable { mutableStateOf(false) }
     var showQr by remember { mutableStateOf(false) }
     var addFieldUrl by rememberSaveable { mutableStateOf("") }
     var addError by remember { mutableStateOf<String?>(null) }
-    var detailsProfile by remember { mutableStateOf<Profile?>(null) }
+    var detailsProfileRemarks by rememberSaveable { mutableStateOf<String?>(null) }
+    val detailsProfile = remember(profiles, detailsProfileRemarks) {
+        detailsProfileRemarks?.let { profiles.byRemarks(it) }
+    }
     var openRowMenuKey by remember { mutableStateOf<String?>(null) }
     val expandedBalancers = rememberSaveable(activeSubId) { mutableStateOf(ArrayList<String>()) }
     val expandedSnapshot = expandedBalancers.value
@@ -257,7 +264,7 @@ fun ChumpyServersScreen(
             pinging = pinging,
             selected = selectedHere,
             onCheck = { if (activeSubId != null) onPingOne(activeSubId, p) },
-            onDismiss = { detailsProfile = null },
+            onDismiss = { detailsProfileRemarks = null },
             waiting = waiting(p.remarks),
             onSpeed = activeSubId?.let { subId -> { onSpeedTest(Selection(subId, p.remarks)) } },
             edit = localEdit.takeIf { activeSubId == Local.ID },
@@ -279,18 +286,61 @@ fun ChumpyServersScreen(
             Subscription.sections(profiles)
         }
     }
-    val filtered = remember(grouped, searchQuery) {
+    val qWords = remember(searchQuery) { queryWords(searchQuery.trim()) }
+    val filteredBySearch = remember(grouped, searchQuery) {
         if (searchQuery.isBlank()) grouped else search(grouped, searchQuery.trim())
+    }
+    val failedCount = remember(profiles, pings, pingErrors) {
+        profiles.count { p -> p.supported && !p.placeholder && isServerFailed(p, pings, pingErrors) }
+    }
+    val filtered = remember(filteredBySearch, hideFailed, pings, pingErrors) {
+        if (!hideFailed) {
+            filteredBySearch
+        } else {
+            filteredBySearch.mapNotNull { sec ->
+                val alive = sec.items.mapNotNull { p ->
+                    if (isServerFailed(p, pings, pingErrors)) {
+                        null
+                    } else if (p.members.isNotEmpty()) {
+                        val aliveMembers = p.members.filterNot { isServerFailed(it, pings, pingErrors) }
+                        if (aliveMembers.isEmpty()) p else p.copy(members = aliveMembers)
+                    } else {
+                        p
+                    }
+                }
+                if (alive.isEmpty() && sec.note == null) null else sec.copy(items = alive)
+            }
+        }
     }
     val orderedSections = remember(filtered, settings.sort, pings) {
         sorted(filtered, settings.sort, pings)
+    }
+    val autoExpandedBySearch = remember(orderedSections, qWords) {
+        if (qWords.isEmpty()) {
+            emptySet()
+        } else {
+            orderedSections.flatMap { sec ->
+                sec.items.filter { p ->
+                    p.members.isNotEmpty() && !p.matchesOwn(qWords, sec.title)
+                }.map { it.remarks }
+            }.toSet()
+        }
+    }
+    val effectiveIsExpanded: (String) -> Boolean = remember(isBalancerExpanded, autoExpandedBySearch) {
+        { key -> key in autoExpandedBySearch || isBalancerExpanded(key) }
     }
 
     val pinnedRemarks = remember(activeSubId, settings.pins) {
         activeSubId?.let { settings.pinned(it) }.orEmpty()
     }
-    val pinnedProfiles = remember(profiles, pinnedRemarks, searchQuery) {
-        if (searchQuery.isNotBlank()) emptyList() else profiles.pinnedBy(pinnedRemarks)
+    val pinnedProfiles = remember(profiles, pinnedRemarks, searchQuery, hideFailed, pings, pingErrors) {
+        if (searchQuery.isNotBlank()) {
+            emptyList()
+        } else {
+            profiles.pinnedBy(pinnedRemarks).let { list ->
+                if (!hideFailed) list else list.filterNot { isServerFailed(it, pings, pingErrors) }
+            }
+        }
     }
     val totalCount = remember(profiles) { profiles.count { it.supported && !it.placeholder } }
 
@@ -393,6 +443,8 @@ fun ChumpyServersScreen(
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     UtilityChipRow(
                         totalCount = totalCount,
+                        failedCount = failedCount,
+                        hideFailed = hideFailed,
                         sort = settings.sort,
                         pinging = pinging,
                         pingProgress = pingProgress,
@@ -401,6 +453,7 @@ fun ChumpyServersScreen(
                             searchOpen = !searchOpen
                             if (!searchOpen) searchQuery = ""
                         },
+                        onToggleHideFailed = { hideFailed = !hideFailed },
                         onTogglePing = {
                             if (pinging) {
                                 onStopPing()
@@ -520,14 +573,15 @@ fun ChumpyServersScreen(
                             menuHostKey = openRowMenuKey,
                             onMenuHostChange = { openRowMenuKey = it },
                             keys = keys,
-                            isExpanded = isBalancerExpanded,
+                            isExpanded = effectiveIsExpanded,
                             onToggleExpand = toggleBalancer,
                             onSelect = { p -> onSelectProfile(activeSubId, p) },
                             onPing = { p -> onPingOne(activeSubId, p) },
+                            onPingGroup = { p -> onPingOne(activeSubId, p.copy(remarks = p.membersKey)) },
                             onPin = { p, pin -> onTogglePin(activeSubId, p, pin) },
                             onSpeed = { p -> onSpeedTest(Selection(activeSubId, p.remarks)) },
                             onChainEntry = { p -> onSetChainEntry(Selection(activeSubId, p.remarks)) },
-                            onDetails = { p -> detailsProfile = p },
+                            onDetails = { p -> detailsProfileRemarks = p.remarks },
                         )
                     }
                 }
@@ -553,14 +607,15 @@ fun ChumpyServersScreen(
                             menuHostKey = openRowMenuKey,
                             onMenuHostChange = { openRowMenuKey = it },
                             keys = keys,
-                            isExpanded = isBalancerExpanded,
+                            isExpanded = effectiveIsExpanded,
                             onToggleExpand = toggleBalancer,
                             onSelect = { p -> onSelectProfile(activeSubId, p) },
                             onPing = { p -> onPingOne(activeSubId, p) },
+                            onPingGroup = { p -> onPingOne(activeSubId, p.copy(remarks = p.membersKey)) },
                             onPin = { p, pin -> onTogglePin(activeSubId, p, pin) },
                             onSpeed = { p -> onSpeedTest(Selection(activeSubId, p.remarks)) },
                             onChainEntry = { p -> onSetChainEntry(Selection(activeSubId, p.remarks)) },
-                            onDetails = { p -> detailsProfile = p },
+                            onDetails = { p -> detailsProfileRemarks = p.remarks },
                         )
                     }
                 }
@@ -585,15 +640,17 @@ private fun addInputSubmit(
 @Composable
 private fun UtilityChipRow(
     totalCount: Int,
+    failedCount: Int,
+    hideFailed: Boolean,
     sort: ServerSort,
     pinging: Boolean,
     pingProgress: Pair<Int, Int>,
     searchOpen: Boolean,
     onToggleSearch: () -> Unit,
+    onToggleHideFailed: () -> Unit,
     onTogglePing: () -> Unit,
     onCycleSort: () -> Unit,
 ) {
-    val colors = MaterialTheme.colorScheme
     val poke = rememberHapticPoke()
     Row(
         modifier = Modifier
@@ -622,6 +679,22 @@ private fun UtilityChipRow(
                 onTogglePing()
             },
         )
+        if (failedCount > 0 || hideFailed) {
+            StripTile(
+                icon = R.drawable.chumpy_ic_check,
+                active = hideFailed,
+                text = if (hideFailed) {
+                    tr("Только рабочие", "Working only")
+                } else {
+                    tr("Скрыть мёртвые ($failedCount)", "Hide dead ($failedCount)")
+                },
+                label = tr("Скрыть нерабочие серверы", "Hide non-working servers"),
+                onClick = {
+                    poke()
+                    onToggleHideFailed()
+                },
+            )
+        }
         StripChip(
             icon = R.drawable.chumpy_ic_public,
             text = tr("Серверов: $totalCount", "Servers: $totalCount"),
@@ -641,6 +714,12 @@ private fun UtilityChipRow(
         )
     }
 }
+
+private fun isServerFailed(
+    profile: Profile,
+    pings: Map<String, Int>,
+    errors: Map<String, String>,
+): Boolean = (pings[profile.remarks] ?: 0) < 0 || !errors[profile.remarks].isNullOrBlank()
 
 @Composable
 private fun StripTile(
@@ -773,10 +852,23 @@ private fun SubscriptionCard(
         scope.launch {
             val content = withContext(Dispatchers.IO) {
                 runCatching {
-                    context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
+                    context.contentResolver.openInputStream(uri)?.use { input ->
+                        val maxBytes = 8 * 1024 * 1024
+                        val out = java.io.ByteArrayOutputStream()
+                        val buf = ByteArray(16 * 1024)
+                        while (true) {
+                            val n = input.read(buf)
+                            if (n < 0) break
+                            if (out.size() + n > maxBytes) return@use null
+                            out.write(buf, 0, n)
+                        }
+                        out.toString(Charsets.UTF_8.name())
+                    }
                 }.getOrNull()
             }
-            if (!content.isNullOrBlank()) {
+            if (content == null) {
+                Toast.makeText(context, tr("Файл слишком большой или не читается", "File is too large or unreadable"), Toast.LENGTH_SHORT).show()
+            } else if (content.isNotBlank()) {
                 onImportFile(content)
             }
         }
@@ -933,11 +1025,12 @@ private fun SubscriptionCard(
                                 if (shownSub.info.expire <= 0L) null
                                 else {
                                     val nowSec = System.currentTimeMillis() / 1000L
-                                    val diffDays = ((shownSub.info.expire - nowSec) / 86_400L).toInt()
-                                    if (diffDays <= 0) {
-                                        tr("Подписка истекла", "Expired")
-                                    } else {
-                                        tr("Осталось $diffDays дн.", "$diffDays d left")
+                                    val remSec = shownSub.info.expire - nowSec
+                                    val diffDays = (remSec / 86_400L).toInt()
+                                    when {
+                                        remSec <= 0L -> tr("Подписка истекла", "Expired")
+                                        diffDays < 1 -> tr("Осталось < 1 дн.", "< 1 d left")
+                                        else -> tr("Осталось $diffDays дн.", "$diffDays d left")
                                     }
                                 }
                             }
@@ -1190,7 +1283,7 @@ private fun SubscriptionCard(
                                     },
                                     leadingIcon = { Icon(painterResource(R.drawable.chumpy_ic_content_copy), null) },
                                 )
-                                if (!isLocal) {
+                                if (isLocal) {
                                     DropdownMenuItem(
                                         text = { Text(tr("Удалить нерабочие", "Remove dead")) },
                                         onClick = {
@@ -1481,6 +1574,7 @@ private fun ServerSectionCard(
     onToggleExpand: (String) -> Unit,
     onSelect: (Profile) -> Unit,
     onPing: (Profile) -> Unit,
+    onPingGroup: (Profile) -> Unit,
     onPin: (Profile, Boolean) -> Unit,
     onSpeed: (Profile) -> Unit,
     onChainEntry: (Profile) -> Unit,
@@ -1549,6 +1643,7 @@ private fun ServerSectionCard(
                             onMenuClose = { onMenuHostChange(null) },
                             onSelect = { onSelect(profile) },
                             onPing = { onPing(profile) },
+                            onPingGroup = { onPingGroup(profile) },
                             onPin = { on -> onPin(profile, on) },
                             onSpeed = { onSpeed(profile) },
                             onChainEntry = { onChainEntry(profile) },
@@ -1618,6 +1713,7 @@ private fun ServerSectionCard(
                                     onMenuClose = { onMenuHostChange(null) },
                                     onSelect = { onSelect(member) },
                                     onPing = { onPing(member) },
+                                    onPingGroup = {},
                                     onPin = { on -> onPin(member, on) },
                                     onSpeed = { onSpeed(member) },
                                     onChainEntry = { onChainEntry(member) },
@@ -1699,6 +1795,7 @@ private fun ServerRowCard(
     onMenuClose: () -> Unit,
     onSelect: () -> Unit,
     onPing: () -> Unit,
+    onPingGroup: () -> Unit,
     onPin: (Boolean) -> Unit,
     onSpeed: () -> Unit,
     onChainEntry: () -> Unit,
@@ -1749,6 +1846,7 @@ private fun ServerRowCard(
     }
 
     val poke = rememberHapticPoke()
+    val context = LocalContext.current
 
     Box(modifier = modifier.fillMaxWidth()) {
         Surface(
@@ -1822,16 +1920,18 @@ private fun ServerRowCard(
                             style = if (compact) MaterialTheme.typography.titleSmall else MaterialTheme.typography.titleMedium,
                             modifier = Modifier.weight(1f, fill = false),
                         )
+                        val pingFailed = ping != null && ping < 0
                         val pingLabel = when {
                             waiting -> tr(" · …", " · …")
                             ping == Pings.FAILED -> tr(" · нет пинга", " · failed")
+                            ping == Pings.TIMEOUT -> tr(" · таймаут", " · timeout")
                             ping != null && ping >= 0 -> tr(" · $ping мс", " · ${ping}ms")
                             else -> null
                         }
                         if (pingLabel != null) {
                             Text(
                                 text = pingLabel,
-                                color = if (ping == Pings.FAILED) colors.error else extraColor,
+                                color = if (pingFailed) colors.error else extraColor,
                                 style = if (compact) MaterialTheme.typography.bodySmall else MaterialTheme.typography.bodyMedium,
                                 textDecoration = if (waiting) TextDecoration.LineThrough else null,
                                 maxLines = 1,
@@ -1839,8 +1939,9 @@ private fun ServerRowCard(
                         }
                     }
 
+                    val pingFailed = ping != null && ping < 0
                     val subLine = when {
-                        ping == Pings.FAILED && !error.isNullOrBlank() ->
+                        pingFailed && !error.isNullOrBlank() ->
                             error.substringBefore(':').substringBefore(" — ")
                         !profile.supported ->
                             listOfNotNull(profile.kind.ifBlank { null }, tr("не поддерживается", "not supported")).joinToString(" · ")
@@ -1853,7 +1954,7 @@ private fun ServerRowCard(
                     if (subLine.isNotEmpty()) {
                         Text(
                             text = subLine,
-                            color = if (ping == Pings.FAILED && !error.isNullOrBlank()) colors.error else supportingColor,
+                            color = if (pingFailed && !error.isNullOrBlank()) colors.error else supportingColor,
                             style = if (compact) MaterialTheme.typography.bodySmall else MaterialTheme.typography.bodyMedium,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
@@ -1930,6 +2031,27 @@ private fun ServerRowCard(
                         onPing()
                     },
                     leadingIcon = { Icon(painterResource(R.drawable.chumpy_ic_speed_normal), null) },
+                )
+            }
+            if (profile.members.isNotEmpty()) {
+                DropdownMenuItem(
+                    text = { Text(tr("Пинг всех в группе", "Ping all in group")) },
+                    onClick = {
+                        onMenuClose()
+                        onPingGroup()
+                    },
+                    leadingIcon = { Icon(painterResource(R.drawable.chumpy_ic_renew), null) },
+                )
+            }
+            if (!profile.link.isNullOrBlank()) {
+                DropdownMenuItem(
+                    text = { Text(tr("Скопировать ссылку", "Copy link")) },
+                    onClick = {
+                        onMenuClose()
+                        copyPlain(context, profile.link)
+                        Toast.makeText(context, tr("Ссылка скопирована", "Link copied"), Toast.LENGTH_SHORT).show()
+                    },
+                    leadingIcon = { Icon(painterResource(R.drawable.chumpy_ic_content_copy), null) },
                 )
             }
             DropdownMenuItem(

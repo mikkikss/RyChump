@@ -7,13 +7,15 @@ import java.nio.file.Files
 import java.nio.file.StandardCopyOption
 
 object Store {
+    private val writeSeq = java.util.concurrent.atomic.AtomicLong()
+
     private fun file(ctx: Context, name: String) = File(ctx.filesDir, name)
 
     fun read(ctx: Context, name: String): String? = file(ctx, name).takeIf { it.exists() }?.readText()
 
     fun write(ctx: Context, name: String, text: String): Boolean {
         val dst = file(ctx, name)
-        val tmp = file(ctx, "$name.tmp")
+        val tmp = file(ctx, "$name.${android.os.Process.myPid()}.${writeSeq.incrementAndGet()}.tmp")
         return try {
             dst.parentFile?.mkdirs()
             tmp.writeText(text)

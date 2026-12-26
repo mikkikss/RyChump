@@ -48,10 +48,11 @@ object Control {
                 if (st.proxyMode != want) Settings.change(ctx, st, st.copy(proxyMode = want))
             }
         }
-        val s = VpnState.load(ctx).status
+        val state = VpnState.load(ctx)
+        val s = state.status
         val on = s == Status.On || s == Status.Connecting
         if (action == DISCONNECT || action == TOGGLE && on) {
-            if (on) RynetService.disconnect(ctx, "remote")
+            if (on || state.wifiPausedSsid != null) RynetService.disconnect(ctx, "remote")
             return Result.Done
         }
         if (RynetService.consent(ctx) != null) return Result.NeedsApp

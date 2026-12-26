@@ -500,14 +500,20 @@ data class Settings(
     fun autoWlSub(sub: String, on: Boolean): Settings = copy(autoWlSubs = autoWlSubs.filter { it != sub } + if (on) listOf(sub) else emptyList(), autoWl = if (on) autoWl - sub else autoWl)
 
     fun onlySubs(ids: Set<String>): Settings {
-        val clearChain = wlChainSub.isNotEmpty() && wlChainSub !in ids
+        val clearWlChain = wlChainSub.isNotEmpty() && wlChainSub !in ids
+        val clearChain = chainSub.isNotEmpty() && chainSub !in ids
         return copy(
+            pins = pins.filterKeys { it in ids },
+            perServerDns = perServerDns.filterKeys { it in ids },
+            chain = if (clearChain) false else chain,
+            chainSub = if (clearChain) "" else chainSub,
+            chainProfile = if (clearChain) "" else chainProfile,
             autoSkipSubs = autoSkipSubs.filter { it in ids },
             autoSkip = autoSkip.filterKeys { it in ids },
             autoWlSubs = autoWlSubs.filter { it in ids },
             autoWl = autoWl.filterKeys { it in ids },
-            wlChainSub = if (clearChain) "" else wlChainSub,
-            wlChainProfile = if (clearChain) "" else wlChainProfile
+            wlChainSub = if (clearWlChain) "" else wlChainSub,
+            wlChainProfile = if (clearWlChain) "" else wlChainProfile
         ).withWlServers(wlServerList().filter { it.sub in ids })
     }
 

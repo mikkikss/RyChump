@@ -206,4 +206,98 @@ class UpdateTest {
         assertEquals("legacy", Update.track(false, 34, arrayOf("armeabi-v7a")))
         assertEquals("", Update.track(false, 26, arm64))
     }
+
+    @Test
+    fun parsesGitHubReleaseWithLocalizedNotesAndSha256() {
+        val apkSha = "f".repeat(64)
+        val notes = """
+            ## Что нового в RyChump 1.3.0
+
+            - Автообновление прямо с GitHub
+            - Исправлены баги
+
+            ---
+
+            ## English
+
+            - In-app GitHub auto-updater
+            - Bug fixes
+
+            ---
+
+            ## Checksums (SHA-256)
+            ```
+            $apkSha  RyChump-1.3.0.apk
+            ```
+        """.trimIndent()
+        val payload = org.json.JSONObject()
+            .put("tag_name", "v1.3.0")
+            .put("draft", false)
+            .put("prerelease", false)
+            .put("html_url", "https://github.com/mikkikss/RyChump/releases/tag/v1.3.0")
+            .put("body", notes)
+            .put(
+                "assets",
+                org.json.JSONArray().put(
+                    org.json.JSONObject()
+                        .put("name", "RyChump-1.3.0.apk")
+                        .put("size", 28_500_000L)
+                        .put("browser_download_url", "https://github.com/mikkikss/RyChump/releases/download/v1.3.0/RyChump-1.3.0.apk")
+                )
+            )
+            .toString()
+
+        val ruRel = Update.parseGitHubRelease(payload, ru = true)!!
+        assertEquals("1.3.0", ruRel.version)
+        assertEquals(0L, ruRel.build)
+        assertEquals(28_500_000L, ruRel.bytes)
+        assertEquals(apkSha, ruRel.sha256)
+        assertEquals("https://github.com/mikkikss/RyChump/releases/download/v1.3.0/RyChump-1.3.0.apk", ruRel.url)
+        assertNotNull(ruRel.news)
+        assertTrue(ruRel.news!!.text.contains("Автообновление прямо с GitHub"))
+        assertFalse(ruRel.news!!.text.contains("In-app GitHub auto-updater"))
+        assertFalse(ruRel.news!!.text.contains(apkSha))
+        assertEquals("https://github.com/mikkikss/RyChump/releases/tag/v1.3.0", ruRel.news!!.link)
+
+        val enRel = Update.parseGitHubRelease(payload, ru = false)!!
+        assertTrue(enRel.news!!.text.contains("In-app GitHub auto-updater"))
+        assertFalse(enRel.news!!.text.contains("Автообновление прямо с GitHub"))
+
+        assertTrue(Update.isNewer(ruRel.version, ruRel.build, "1.2.3", 230L))
+        assertFalse(Update.isNewer(ruRel.version, ruRel.build, "1.3.0", 240L))
+    }
+
+    @Test
+    fun gitHubReleaseRejectsDraftPrereleaseAndUntrustedUrls() {
+        fun make(
+            tag: String = "v1.3.0",
+            draft: Boolean = false,
+            pre: Boolean = false,
+            assetName: String = "RyChump-1.3.0.apk",
+            assetUrl: String = "https://github.com/mikkikss/RyChump/releases/download/v1.3.0/RyChump-1.3.0.apk",
+        ) = org.json.JSONObject()
+            .put("tag_name", tag)
+            .put("draft", draft)
+            .put("prerelease", pre)
+            .put("html_url", "https://github.com/mikkikss/RyChump/releases/tag/$tag")
+            .put("body", "Notes")
+            .put(
+                "assets",
+                org.json.JSONArray().put(
+                    org.json.JSONObject()
+                        .put("name", assetName)
+                        .put("size", 10_000_000L)
+                        .put("browser_download_url", assetUrl)
+                )
+            )
+            .toString()
+
+        assertNull(Update.parseGitHubRelease(make(draft = true)))
+        assertNull(Update.parseGitHubRelease(make(pre = true)))
+        assertNull(Update.parseGitHubRelease(make(tag = "v1.3.0-beta1")))
+        assertNull(Update.parseGitHubRelease(make(assetName = "RyChump-1.3.0.zip")))
+        assertNull(Update.parseGitHubRelease(make(assetUrl = "https://evil.example/RyChump-1.3.0.apk")))
+        assertNull(Update.parseGitHubRelease(make(assetUrl = "http://github.com/mikkikss/RyChump/releases/download/v1.3.0/RyChump-1.3.0.apk")))
+        assertNull(Update.parseGitHubRelease("not json"))
+    }
 }

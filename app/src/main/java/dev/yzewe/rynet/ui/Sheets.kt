@@ -427,9 +427,16 @@ private fun norm(s: String) = s.lowercase().replace('ё', 'е')
 
 internal fun queryWords(query: String): List<String> = norm(query).split(' ').filter { it.isNotEmpty() }
 
-internal fun Profile.matches(words: List<String>, extra: String = ""): Boolean {
+internal fun Profile.matchesOwn(words: List<String>, extra: String = ""): Boolean {
     val text = norm(listOfNotNull(name, kind, description).joinToString(" ")) + " " + norm(extra)
     return words.all { it in text }
+}
+
+internal fun Profile.matches(words: List<String>, extra: String = ""): Boolean {
+    if (matchesOwn(words, extra)) return true
+    if (members.isEmpty()) return false
+    val combinedExtra = listOf(extra, name).filter { it.isNotBlank() }.joinToString(" ")
+    return members.any { it.matchesOwn(words, combinedExtra) }
 }
 
 internal fun search(sections: List<Section>, query: String): List<Section> {
@@ -444,24 +451,34 @@ internal fun search(sections: List<Section>, query: String): List<Section> {
 internal fun sorted(sections: List<Section>, sort: ServerSort, pings: Map<String, Int>): List<Section> = when (sort) {
     ServerSort.Default -> sections
 
-    ServerSort.Ping -> sections.map { s ->
-        s.copy(
-            items = s.items.sortedWith(
-                compareBy<Profile> { it.members.isEmpty() }.thenBy { p ->
-                    when (val v = pings[p.remarks]) {
-                        null -> Int.MAX_VALUE - 2
-                        Pings.FAILED -> Int.MAX_VALUE
-                        in Int.MIN_VALUE..-1 -> Int.MAX_VALUE - 1
-                        else -> v
-                    }
-                }
+    ServerSort.Ping -> {
+        val pingOrder = compareBy<Profile> { p ->
+            when (val v = pings[p.remarks]) {
+                null -> Int.MAX_VALUE - 2
+                Pings.FAILED -> Int.MAX_VALUE
+                in Int.MIN_VALUE..-1 -> Int.MAX_VALUE - 1
+                else -> v
+            }
+        }
+        sections.map { s ->
+            s.copy(
+                items = s.items
+                    .map { p -> if (p.members.size > 1) p.copy(members = p.members.sortedWith(pingOrder)) else p }
+                    .sortedWith(compareBy<Profile> { it.members.isEmpty() }.then(pingOrder))
             )
-        )
+        }
     }
 
     ServerSort.Name -> {
         val c = Collator.getInstance()
-        sections.map { s -> s.copy(items = s.items.sortedWith(compareBy<Profile> { it.members.isEmpty() }.thenBy(c) { it.name })) }
+        val nameOrder = compareBy<Profile, String>(c) { it.name }
+        sections.map { s ->
+            s.copy(
+                items = s.items
+                    .map { p -> if (p.members.size > 1) p.copy(members = p.members.sortedWith(nameOrder)) else p }
+                    .sortedWith(compareBy<Profile> { it.members.isEmpty() }.then(nameOrder))
+            )
+        }
     }
 }
 

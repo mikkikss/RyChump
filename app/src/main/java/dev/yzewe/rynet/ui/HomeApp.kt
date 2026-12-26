@@ -282,6 +282,9 @@ internal fun App(s: UiState, only: Screen? = null) {
         s.settings = new
         if (prev.exitFlags != new.exitFlags) s.reloadSubs(ctx)
         dev.yzewe.rynet.ui.chumpy.data.ChumpyUiStore.syncThemeFromRynet(ctx, new.theme)
+        if ((s.vpn.status == Status.On || s.vpn.status == Status.Connecting) && prev.tunnelDiffers(new)) {
+            connect()
+        }
     }
 
     suspend fun receiveTv(p: TvLink.Payload): String? {
@@ -639,7 +642,7 @@ internal fun App(s: UiState, only: Screen? = null) {
                 onCheck = { p -> pingSub(shown, p.remarks) },
                 progress = (pp?.done ?: 0) to (pp?.total ?: 0),
                 waiting = { name -> pp?.waiting(name) == true },
-                onSpeed = { p -> openSpeed(shown?.let { Selection(it, p.remarks) }) },
+                onSpeed = { p -> openSpeed(Selection(shown, p.remarks)) },
                 edit = localEdit.takeIf { shown == Local.ID },
                 query = query,
                 fill = query.isNotBlank(),
@@ -710,18 +713,19 @@ internal fun App(s: UiState, only: Screen? = null) {
                     s.settings.autoSelect -> s.auto?.chosen ?: sel
                     else -> sel
                 }
-                val shownSubId = s.shown?.takeIf { id -> s.subs.any { it.id == id } } ?: sel?.sub ?: sub?.id
+                val activeSub = activeSel?.sub?.let { id -> s.subs.firstOrNull { it.id == id } } ?: sub
+                val shownSubId = s.shown?.takeIf { id -> s.subs.any { it.id == id } } ?: activeSel?.sub ?: sub?.id
                 val shownPings = s.pingsFor(ctx, shownSubId)
-                val homePing = s.vpn.ping.takeIf { s.vpn.status == Status.On && it > 0 } ?: sel?.let { x ->
+                val homePing = s.vpn.ping.takeIf { s.vpn.status == Status.On && it > 0 } ?: activeSel?.let { x ->
                     s.pingsFor(ctx, x.sub)?.results?.get(x.profile)
                         ?: s.auto?.candidates?.firstOrNull { it.sub == x.sub && it.profile == x.profile && it.ms >= 0 }?.ms
                 }
-                val homePingWaiting = sel?.let { s.pingsFor(ctx, it.sub)?.waiting(it.profile) } == true
+                val homePingWaiting = activeSel?.let { s.pingsFor(ctx, it.sub)?.waiting(it.profile) } == true
                 val homeState = dev.yzewe.rynet.ui.chumpy.screens.ChumpyHomeState(
-                    subscriptionName = sub?.title,
-                    sub = sub?.info,
+                    subscriptionName = activeSub?.title,
+                    sub = activeSub?.info,
                     vpn = s.vpn,
-                    profile = s.profiles(ctx, sel?.sub).byRemarks(sel?.profile),
+                    profile = s.profiles(ctx, activeSel?.sub).byRemarks(activeSel?.profile),
                     ping = homePing,
                     pingWaiting = homePingWaiting,
                     exitIp = exitIp,
@@ -755,7 +759,7 @@ internal fun App(s: UiState, only: Screen? = null) {
                     chainEntryProfile = chainEntry,
                     onToggle = ::toggle,
                     onPingCurrent = {
-                        sel?.let { x -> pingSub(x.sub, x.profile) }
+                        activeSel?.let { x -> pingSub(x.sub, x.profile) }
                     },
                     onOpenAutoWhy = { s.sheet = Sheet.AutoWhy },
                     onOpenChain = {
@@ -840,7 +844,7 @@ internal fun App(s: UiState, only: Screen? = null) {
                     onToggleAuto = { on -> if (on) autoOn() else manual() },
                     onUpdateSettings = ::updateSettings,
                     onDisconnect = { RynetService.disconnect(ctx, "chumpy servers") },
-                    onOpenSpeed = { openSpeed(sel) },
+                    onOpenSpeed = { openSpeed(activeSel) },
                     onOpenDiag = { ctx.startActivity(SettingsActivity.diag(ctx)) },
                     onOpenRules = { ctx.startActivity(SettingsActivity.rules(ctx)) },
                     onOpenWallpapers = { ctx.startActivity(SettingsActivity.wallpapers(ctx)) },
@@ -875,9 +879,8 @@ internal fun App(s: UiState, only: Screen? = null) {
                 onCheck = { p -> pingSub(shown, p.remarks) },
                 onSelect = { p: Profile ->
                     if (shown == null) return@ServersSheet
-                    updateSettings(s.settings.copy(chainSub = shown, chainProfile = p.remarks))
+                    updateSettings(s.settings.copy(chain = true, chainSub = shown, chainProfile = p.remarks))
                     s.sheet = Sheet.None
-                    if (s.vpn.status != Status.Off) connect()
                 },
                 onDismiss = { s.sheet = Sheet.None },
                 title = tr("Первый сервер цепочки", "First chain server"),
