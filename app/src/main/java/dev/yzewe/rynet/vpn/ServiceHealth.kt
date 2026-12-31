@@ -160,7 +160,7 @@ internal fun RynetService.probe(l: Live, settings: Settings, chain: Boolean = !W
     val prepared = if (!chain) dev.yzewe.rynet.data.ChainConfigBuilder.prepareWlConfig(body, l.profile) else null
     val pingBody = prepared?.configJson ?: body
     val pingProfile = prepared?.profileName ?: l.profile
-    JSONObject(Native.ping(this, pingBody, JSONArray(listOf(pingProfile)).toString(), PingMode.Proxy.code, 1, (settings.pingTimeout * 1000).coerceAtLeast(5000), null, settings.pingUrl, tune)).opt(pingProfile)
+    JSONObject(Native.ping(Native.PING_LIVE, this, pingBody, JSONArray(listOf(pingProfile)).toString(), PingMode.Proxy.code, 1, (settings.pingTimeout * 1000).coerceAtLeast(5000), null, settings.pingUrl, tune)).opt(pingProfile)
 }.getOrNull()
 
 internal fun RynetService.measurePing(l: Live, settings: Settings, chain: Boolean = !WhitelistBypass.isActive(this)): Any? = runCatching {
@@ -172,6 +172,7 @@ internal fun RynetService.measurePing(l: Live, settings: Settings, chain: Boolea
     val pingProfile = prepared?.profileName ?: l.profile
     JSONObject(
         Native.ping(
+            Native.PING_LIVE,
             this,
             pingBody,
             JSONArray(listOf(pingProfile)).toString(),
@@ -280,7 +281,7 @@ internal fun RynetService.switchAway(l: Live, why: String, gen: Int, verified: B
     fun probe(names: List<String>, exit: Selection?): Map<String, Int> = runCatching {
         CaRoots.ensure()
         val tune = Tune.json(this, settings, chain = exit != null, exit = exit, servers = false).toString()
-        val json = JSONObject(Native.ping(this, body, JSONArray(names).toString(), PingMode.Proxy.code, names.size.coerceIn(1, AUTO_SWITCH_CANDIDATES), (settings.pingTimeout * 1000).coerceAtLeast(5000), null, settings.pingUrl, tune))
+        val json = JSONObject(Native.ping(Native.PING_AUTO, this, body, JSONArray(names).toString(), PingMode.Proxy.code, names.size.coerceIn(1, AUTO_SWITCH_CANDIDATES), (settings.pingTimeout * 1000).coerceAtLeast(5000), null, settings.pingUrl, tune))
         names.associateWith { (json.opt(it) as? Number)?.toInt() ?: -1 }
     }.getOrDefault(emptyMap())
     if (!verified && (probe(listOf(l.profile), Selection(l.sub, l.profile))[l.profile] ?: -1) >= 0) {

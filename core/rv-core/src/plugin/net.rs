@@ -11,7 +11,7 @@ use serde_json::Value;
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 
 use super::Ctx;
-use super::res::{Dgram, Leftover, Op, Pipe, Prefixed, Res, Shared, Task, io_code};
+use super::res::{Dgram, Leftover, Op, Pipe, Prefixed, Res, Shared, Task, io_code, push};
 use crate::BoxStream;
 
 type Fail = (i32, String);
@@ -36,7 +36,7 @@ pub(super) fn is_local(ip: IpAddr) -> bool {
                 || a.is_multicast()
                 || o[0] == 0
                 || (o[0] == 100 && o[1] & 0xc0 == 64)
-                || (o[0] == 198 && o[1] & 0xfe == 18)
+                || crate::dns::fake::is_fake(ip.to_canonical())
                 || o[0] >= 240
         }
         IpAddr::V6(a) => {
@@ -44,6 +44,20 @@ pub(super) fn is_local(ip: IpAddr) -> bool {
             a.is_loopback() || a.is_unspecified() || a.is_multicast() || s[0] & 0xfe00 == 0xfc00 || s[0] & 0xffc0 == 0xfe80
         }
     }
+}
+
+async fn resolve(host: &str, protect: Option<&rv_net::Protect>) -> io::Result<Vec<IpAddr>> {
+    match rv_net::resolve_protected(host, protect).await {
+        Ok(ips) => Ok(ips),
+        Err(e) if rv_net::bootstrap::mode() == rv_net::bootstrap::Bootstrap::System && host.parse::<IpAddr>().is_err() => {
+            rv_net::bootstrap::resolve(host, protect, rv_net::bootstrap::Bootstrap::Auto).await.map_err(|_| e)
+        }
+        Err(e) => Err(e),
+    }
+}
+
+fn bare(host: &str) -> &str {
+    host.trim_start_matches('[').trim_end_matches(']')
 }
 
 fn host_matches(pattern: &str, host: &str) -> bool {
@@ -69,24 +83,34 @@ impl Ctx {
         }
         let p = &self.perms;
         let h = host.trim_end_matches('.').to_ascii_lowercase();
-        if let Ok(ip) = h.trim_start_matches('[').trim_end_matches(']').parse::<IpAddr>() {
+        let preset = self.default_hosts.iter().any(|d| d.eq_ignore_ascii_case(&h));
+        if let Ok(ip) = bare(&h).parse::<IpAddr>() {
             self.allow_ip(ip, false)?;
-            if p.net_any || p.hosts.iter().any(|x| x == &h) {
+            if preset || p.net_any || p.hosts.iter().any(|x| x == &h) || p.net_lan && is_local(ip) {
                 return Ok(false);
             }
-            return Err(denied(format!("{host} is not the plugin's server and not in its permissions")));
+            return Err(denied(crate::tr!(
+                "{host} — не сервер плагина, и доступа к этому адресу нет",
+                "{host} is not the plugin's server and not in its permissions"
+            )));
         }
-        if p.net_any || p.hosts.iter().any(|pat| host_matches(pat, &h)) {
+        if preset || p.net_any || p.hosts.iter().any(|pat| host_matches(pat, &h)) {
             return Ok(false);
         }
-        Err(denied(format!("{host} is not the plugin's server and not in its permissions")))
+        Err(denied(crate::tr!(
+            "{host} — не сервер плагина, и доступа к этому адресу нет",
+            "{host} is not the plugin's server and not in its permissions"
+        )))
     }
 
     pub(super) fn allow_ip(&self, ip: IpAddr, server: bool) -> Result<(), Fail> {
         if server || self.perms.net_lan || !is_local(ip) {
             Ok(())
         } else {
-            Err(denied(format!("{ip} is a local address: needs the local network permission")))
+            Err(denied(crate::tr!(
+                "{ip} — локальный адрес: нужно разрешение «Локальная сеть»",
+                "{ip} is a local address: needs the local network permission"
+            )))
         }
     }
 
@@ -107,19 +131,26 @@ impl Ctx {
             .is_some_and(|o| o.kind.is_proxy())
     }
 
+    async fn addresses(&self, host: &str, server: bool) -> Result<Vec<IpAddr>, Fail> {
+        let ips = resolve(bare(host), self.protect.as_ref()).await.map_err(|e| (io_code(&e), e.to_string()))?;
+        for ip in &ips {
+            self.allow_ip(*ip, server)?;
+        }
+        Ok(ips)
+    }
+
     async fn udp_target(&self, host: &str, port: u16) -> Result<SocketAddr, Fail> {
         if self.profile.is_none() {
             return Err(denied("no network here"));
         }
         if self.chained() {
-            return Err((err::UNSUPPORTED, "UDP and QUIC can't go through dialerProxy".into()));
+            return Err((
+                err::UNSUPPORTED,
+                crate::lang::t("с цепочкой плагину доступен только TCP", "with a chain the plugin can only use TCP").into(),
+            ));
         }
         let server = self.allow_host(host)?;
-        let h = host.trim_start_matches('[').trim_end_matches(']');
-        let ips = rv_net::resolve_protected(h, self.protect.as_ref()).await.map_err(|e| (io_code(&e), e.to_string()))?;
-        for ip in &ips {
-            self.allow_ip(*ip, server)?;
-        }
+        let ips = self.addresses(host, server).await?;
         let ip =
             crate::outbound::dial::udp_ip(&ips, self.stream_settings.sockopt.family).ok_or((err::FAILED, format!("{host}: no address")))?;
         Ok(SocketAddr::new(ip, port))
@@ -127,13 +158,9 @@ impl Ctx {
 
     async fn tcp(&self, host: &str, port: u16) -> Result<BoxStream, Fail> {
         let server = self.allow_host(host)?;
-        let h = host.trim_start_matches('[').trim_end_matches(']');
-        let mut target = h.to_string();
+        let mut target = bare(host).to_string();
         if !self.chained() && !server {
-            let ips = rv_net::resolve_protected(h, self.protect.as_ref()).await.map_err(|e| (io_code(&e), e.to_string()))?;
-            for ip in &ips {
-                self.allow_ip(*ip, false)?;
-            }
+            let ips = self.addresses(host, false).await?;
             target = ips.first().ok_or((err::FAILED, format!("{host}: no address")))?.to_string();
         }
         let d = self.dialer(&target, port)?;
@@ -162,20 +189,20 @@ fn pins(v: &Value) -> Result<rv_tls::Pins, Fail> {
     let mut sha256 = Vec::new();
     for p in strings(v, "pins") {
         let p: String = p.chars().filter(|c| c.is_ascii_hexdigit()).collect();
-        if p.len() != 64 {
-            return Err(invalid("pins: sha256 in hex"));
-        }
-        let mut b = [0u8; 32];
-        for (i, out) in b.iter_mut().enumerate() {
-            *out = u8::from_str_radix(&p[i * 2..i * 2 + 2], 16).map_err(|_| invalid("pins"))?;
-        }
-        sha256.push(b);
+        sha256.push(rv_config::unhex32(&p).ok_or_else(|| invalid("pins: sha256 in hex"))?);
     }
     Ok(rv_tls::Pins { sha256, names: Vec::new() })
 }
 
 fn register(shared: &Rc<Shared>, r: Res) -> Result<u32, Fail> {
     shared.table.borrow_mut().insert(r).ok_or((err::LIMIT, "too many handles".into()))
+}
+
+fn open_pipe(shared: &Rc<Shared>) -> Result<(Rc<Pipe>, u32), Fail> {
+    let pipe = Pipe::new(shared);
+    let h = register(shared, Res::Stream(pipe.clone())).inspect_err(|_| pipe.close())?;
+    pipe.id.set(h);
+    Ok((pipe, h))
 }
 
 fn take_stream(shared: &Rc<Shared>, h: u32) -> Result<Leftover, Fail> {
@@ -239,11 +266,9 @@ pub(super) fn open(ctx: &Rc<Ctx>, shared: &Rc<Shared>, k: u32, spec: &[u8]) -> R
             } else {
                 None
             };
-            let pipe = Pipe::new(shared);
-            let h = register(shared, Res::Stream(pipe.clone()))?;
-            pipe.id.set(h);
-            let ctx = ctx.clone();
-            tokio::task::spawn_local(async move {
+            let (pipe, h) = open_pipe(shared)?;
+            let (ctx, opener) = (ctx.clone(), pipe.clone());
+            opener.open_with(async move {
                 let io = async {
                     let io: BoxStream = match leftover {
                         Some(l) => Prefixed::boxed(l),
@@ -398,10 +423,9 @@ pub(super) fn open(ctx: &Rc<Ctx>, shared: &Rc<Shared>, k: u32, spec: &[u8]) -> R
             let ch = handle(&v, "conn").ok_or_else(|| invalid("conn"))?;
             let Some(Res::Quic(q)) = shared.get(ch) else { return Err(invalid("`conn` is not a QUIC handle")) };
             let conn = q.dg.quic.borrow().clone().ok_or((err::AGAIN, "quic is not connected yet".into()))?;
-            let pipe = Pipe::new(shared);
-            let h = register(shared, Res::Stream(pipe.clone()))?;
-            pipe.id.set(h);
-            tokio::task::spawn_local(async move {
+            let (pipe, h) = open_pipe(shared)?;
+            let opener = pipe.clone();
+            opener.open_with(async move {
                 let io: Result<BoxStream, quinn::ConnectionError> = match k {
                     kind::QUIC_BI => conn.open_bi().await.map(|(s, r)| Box::new(tokio::io::join(r, s)) as BoxStream),
                     kind::QUIC_UNI => conn.open_uni().await.map(|s| Box::new(tokio::io::join(tokio::io::empty(), s)) as BoxStream),
@@ -437,9 +461,7 @@ pub(super) fn open(ctx: &Rc<Ctx>, shared: &Rc<Shared>, k: u32, spec: &[u8]) -> R
                         *r.send.borrow_mut() = Some(send);
                         r.op.set_ok();
                         drop(r);
-                        if let Some(s) = shared_w.upgrade() {
-                            s.push(rv_plugin_abi::ev::DONE, h, 0);
-                        }
+                        push(&shared_w, rv_plugin_abi::ev::DONE, h);
                         let e = conn.await.err().map(|e| e.to_string()).unwrap_or_else(|| "connection closed".into());
                         if let Some(r) = me.upgrade() {
                             r.send.borrow_mut().take();
@@ -451,9 +473,7 @@ pub(super) fn open(ctx: &Rc<Ctx>, shared: &Rc<Shared>, k: u32, spec: &[u8]) -> R
                     }
                     Err(e) => {
                         r.op.set_err(err::FAILED, format!("h2: {e}"));
-                        if let Some(s) = shared_w.upgrade() {
-                            s.push(rv_plugin_abi::ev::DONE, h, 0);
-                        }
+                        push(&shared_w, rv_plugin_abi::ev::DONE, h);
                     }
                 }
             });
@@ -466,11 +486,9 @@ pub(super) fn open(ctx: &Rc<Ctx>, shared: &Rc<Shared>, k: u32, spec: &[u8]) -> R
             let send = c.send.borrow().clone().ok_or((err::AGAIN, "http/2 is not connected yet".into()))?;
             let req = h2_request(&v)?;
             let end = v.get("end").and_then(Value::as_bool).unwrap_or(false);
-            let pipe = Pipe::new(shared);
-            let h = register(shared, Res::Stream(pipe.clone()))?;
-            pipe.id.set(h);
+            let (pipe, h) = open_pipe(shared)?;
             let weak = Rc::downgrade(&pipe);
-            tokio::task::spawn_local(async move {
+            pipe.open_with(async move {
                 let r = async {
                     let mut send = send.ready().await?;
                     send.send_request(req, end)
@@ -499,7 +517,7 @@ pub(super) fn open(ctx: &Rc<Ctx>, shared: &Rc<Shared>, k: u32, spec: &[u8]) -> R
             let h = register(shared, Res::Info(op.clone()))?;
             let (ctx, weak, shared_w) = (ctx.clone(), Rc::downgrade(&op), Rc::downgrade(shared));
             tokio::task::spawn_local(async move {
-                let r = rv_net::resolve_protected(&host, ctx.protect.as_ref()).await;
+                let r = resolve(&host, ctx.protect.as_ref()).await;
                 let Some(op) = weak.upgrade() else { return };
                 match r {
                     Ok(ips) => {
@@ -510,15 +528,19 @@ pub(super) fn open(ctx: &Rc<Ctx>, shared: &Rc<Shared>, k: u32, spec: &[u8]) -> R
                     }
                     Err(e) => op.set_err(io_code(&e), e.to_string()),
                 }
-                if let Some(s) = shared_w.upgrade() {
-                    s.push(rv_plugin_abi::ev::DONE, h, 0);
-                }
+                push(&shared_w, rv_plugin_abi::ev::DONE, h);
             });
             Ok(h)
         }
         kind::TUN => super::tun::open(ctx, shared, &v),
         _ => Err((err::UNSUPPORTED, format!("open kind {k}"))),
     }
+}
+
+fn headers(v: &Value) -> impl Iterator<Item = Result<(&str, &str), Fail>> {
+    v.get("headers").and_then(Value::as_array).into_iter().flatten().map(|pair| {
+        pair.get(0).and_then(Value::as_str).zip(pair.get(1).and_then(Value::as_str)).ok_or_else(|| invalid("headers: [[name, value]]"))
+    })
 }
 
 fn h2_request(v: &Value) -> Result<http::Request<()>, Fail> {
@@ -542,13 +564,9 @@ fn h2_request(v: &Value) -> Result<http::Request<()>, Fail> {
         format!("{scheme}://{authority}{path}")
     };
     let mut b = http::Request::builder().method(method).uri(uri);
-    if let Some(hs) = v.get("headers").and_then(Value::as_array) {
-        for pair in hs {
-            let (Some(k), Some(val)) = (pair.get(0).and_then(Value::as_str), pair.get(1).and_then(Value::as_str)) else {
-                return Err(invalid("headers: [[name, value]]"));
-            };
-            b = b.header(k, val);
-        }
+    for h in headers(v) {
+        let (k, val) = h?;
+        b = b.header(k, val);
     }
     b.body(()).map_err(|e| invalid(format!("request: {e}")))
 }
@@ -568,23 +586,7 @@ fn h2err(e: h2::Error) -> io::Error {
 
 impl H2Io {
     fn poll_pending(&mut self, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        while !self.pending.is_empty() {
-            let Some(send) = self.send.as_mut() else { return Poll::Ready(Err(io::ErrorKind::BrokenPipe.into())) };
-            send.reserve_capacity(self.pending.len());
-            match ready!(send.poll_capacity(cx)) {
-                Some(Ok(0)) => {
-                    cx.waker().wake_by_ref();
-                    return Poll::Pending;
-                }
-                Some(Ok(n)) => {
-                    let chunk = self.pending.split_to(n.min(self.pending.len()));
-                    send.send_data(chunk, false).map_err(h2err)?;
-                }
-                Some(Err(e)) => return Poll::Ready(Err(h2err(e))),
-                None => return Poll::Ready(Err(io::ErrorKind::BrokenPipe.into())),
-            }
-        }
-        Poll::Ready(Ok(()))
+        crate::transport::grpc::poll_send(&mut self.send, &mut self.pending, cx, h2err)
     }
 }
 
@@ -680,13 +682,13 @@ impl QuicRes {
             n => n.to_string(),
         };
         let insecure = v.get("insecure").and_then(Value::as_bool) == Some(true);
-        let crypto = crate::quic::crypto(&sni, insecure, &pins(v)?, &alpn).map_err(|e| invalid(e.to_string()))?;
+        let crypto = crate::quic::crypto(&sni, insecure, &pins(v)?, &alpn, false).map_err(|e| invalid(e.to_string()))?;
         let datagrams = v.get("datagrams").and_then(Value::as_bool).unwrap_or(true);
         let incoming = v.get("incoming_bi").and_then(Value::as_u64).unwrap_or(0).min(100);
         let cfg = crate::quic::client_config_announced(crypto, &q, incoming, datagrams).map_err(|e| invalid(e.to_string()))?;
         let cid = v.get("cid_len").and_then(Value::as_u64).unwrap_or(8).clamp(4, 20) as usize;
         let endpoint =
-            crate::quic::socket_endpoint(server, &q, None, ctx.protect.as_ref(), cid).map_err(|e| (io_code(&e), e.to_string()))?;
+            crate::quic::socket_endpoint(server, &q, &[], ctx.protect.as_ref(), cid, false).map_err(|e| (io_code(&e), e.to_string()))?;
         rv_stats::add(rv_stats::Slot::Handshakes, 1);
         let conn = endpoint
             .connect_with(cfg, server, &sni)
@@ -727,21 +729,37 @@ impl H2Res {
     }
 }
 
+const HTTP_MAX: usize = 4 << 20;
+
+fn split_port(hostport: &str, usual: u16) -> Option<(String, u16)> {
+    match hostport.rsplit_once(':') {
+        Some((h, p)) if !h.starts_with('[') || h.ends_with(']') => Some((h.to_string(), p.parse().ok()?)),
+        _ => Some((hostport.to_string(), usual)),
+    }
+}
+
 fn http(ctx: &Rc<Ctx>, shared: &Rc<Shared>, v: &Value) -> Result<u32, Fail> {
     let url = s(v, "url");
-    let rest = url.strip_prefix("https://").ok_or_else(|| invalid("url: https only"))?;
+    let (tls, rest) = match url.strip_prefix("https://") {
+        Some(r) => (true, r),
+        None => match url.strip_prefix("http://") {
+            Some(r) if ctx.perms.net_lan => (false, r),
+            _ => return Err(invalid("url: https only")),
+        },
+    };
     let (hostport, path) = match rest.find('/') {
         Some(i) => (&rest[..i], &rest[i..]),
         None => (rest, "/"),
     };
-    let (host, port) = match hostport.rsplit_once(':') {
-        Some((h, p)) if !h.ends_with(']') || h.starts_with('[') => (h.to_string(), p.parse::<u16>().map_err(|_| invalid("url port"))?),
-        _ => (hostport.to_string(), 443),
-    };
+    let (host, port) = split_port(hostport, if tls { 443 } else { 80 }).ok_or_else(|| invalid("url port"))?;
     if host.is_empty() || path.contains(['\r', '\n', ' ']) {
         return Err(invalid("url"));
     }
-    ctx.allow_host(&host)?;
+    if !ctx.allow_host(&host)? && !tls {
+        if !bare(&host).parse::<std::net::IpAddr>().is_ok_and(is_local) {
+            return Err(denied("plain http only to the local network"));
+        }
+    }
     let method = match s(v, "method") {
         "" => "GET",
         m if m.bytes().all(|b| b.is_ascii_uppercase()) && m.len() <= 16 => m,
@@ -754,20 +772,16 @@ fn http(ctx: &Rc<Ctx>, shared: &Rc<Shared>, v: &Value) -> Result<u32, Fail> {
     };
     let mut req = format!("{method} {path} HTTP/1.1\r\nHost: {hostport}\r\nConnection: close\r\nAccept-Encoding: identity\r\n");
     let mut has_ua = false;
-    if let Some(hs) = v.get("headers").and_then(Value::as_array) {
-        for pair in hs {
-            let (Some(k), Some(val)) = (pair.get(0).and_then(Value::as_str), pair.get(1).and_then(Value::as_str)) else {
-                return Err(invalid("headers: [[name, value]]"));
-            };
-            if k.is_empty() || !k.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') || val.contains(['\r', '\n']) {
-                return Err(invalid("header"));
-            }
-            if matches!(k.to_ascii_lowercase().as_str(), "host" | "content-length" | "connection" | "transfer-encoding") {
-                continue;
-            }
-            has_ua |= k.eq_ignore_ascii_case("user-agent");
-            req.push_str(&format!("{k}: {val}\r\n"));
+    for h in headers(v) {
+        let (k, val) = h?;
+        if k.is_empty() || !k.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') || val.contains(['\r', '\n']) {
+            return Err(invalid("header"));
         }
+        if matches!(k.to_ascii_lowercase().as_str(), "host" | "content-length" | "connection" | "transfer-encoding") {
+            continue;
+        }
+        has_ua |= k.eq_ignore_ascii_case("user-agent");
+        req.push_str(&format!("{k}: {val}\r\n"));
     }
     if !has_ua {
         req.push_str("User-Agent: Mozilla/5.0\r\n");
@@ -779,34 +793,30 @@ fn http(ctx: &Rc<Ctx>, shared: &Rc<Shared>, v: &Value) -> Result<u32, Fail> {
     let mut req = req.into_bytes();
     req.extend_from_slice(&body);
     let timeout = std::time::Duration::from_millis(v.get("timeout_ms").and_then(Value::as_u64).unwrap_or(15_000).clamp(1000, 60_000));
-    let pipe = Pipe::new(shared);
-    let h = register(shared, Res::Stream(pipe.clone()))?;
-    pipe.id.set(h);
+    let (pipe, h) = open_pipe(shared)?;
     let (ctx, weak) = (ctx.clone(), Rc::downgrade(&pipe));
-    tokio::task::spawn_local(async move {
+    pipe.open_with(async move {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         let r = tokio::time::timeout(timeout, async {
             let io = ctx.tcp(&host, port).await?;
-            rv_tls::set_background(|f| {
-                tokio::task::spawn_local(f);
-            });
-            let cfg = Arc::new(rv_tls::ClientConfig {
-                server_name: host.trim_start_matches('[').trim_end_matches(']').to_string(),
-                alpn: vec![b"http/1.1".to_vec()],
-                alpn_override: true,
-                fingerprint: rv_tls::Fingerprint::Chrome,
-                verify: rv_tls::Verify::WebPki,
-            });
-            let mut t = rv_tls::connect(io, cfg).await.map_err(|e| (err::FAILED, format!("tls: {e}")))?;
+            let mut t: BoxStream = if tls {
+                rv_tls::set_background(|f| {
+                    tokio::task::spawn_local(f);
+                });
+                let cfg = rv_tls::ClientConfig::chrome(bare(&host), &[b"http/1.1"]);
+                Box::new(rv_tls::connect(io, cfg).await.map_err(|e| (err::FAILED, format!("tls: {e}")))?)
+            } else {
+                io
+            };
             let e = |e: io::Error| (io_code(&e), e.to_string());
             t.write_all(&req).await.map_err(e)?;
             t.flush().await.map_err(e)?;
             let mut resp = Vec::new();
-            (&mut t).take(1 << 20 | 1).read_to_end(&mut resp).await.map_err(e)?;
-            if resp.len() > 1 << 20 {
-                return Err((err::LIMIT, "response over 1 MB".into()));
+            (&mut t).take(HTTP_MAX as u64 + 1).read_to_end(&mut resp).await.map_err(e)?;
+            if resp.len() > HTTP_MAX {
+                return Err((err::LIMIT, crate::lang::t("ответ больше 4 МБ", "response over 4 MB").into()));
             }
-            parse_http1(&resp).ok_or((err::FAILED, "bad http response".into()))
+            parse_http1(&resp).ok_or((err::FAILED, crate::lang::t("неверный ответ HTTP", "bad http response").into()))
         })
         .await;
         let Some(pipe) = weak.upgrade() else { return };
@@ -816,7 +826,7 @@ fn http(ctx: &Rc<Ctx>, shared: &Rc<Shared>, v: &Value) -> Result<u32, Fail> {
                 pipe.ready(Box::new(tokio::io::join(std::io::Cursor::new(body), tokio::io::sink())));
             }
             Ok(Err((c, m))) => pipe.fail(c, m),
-            Err(_) => pipe.fail(err::TIMEOUT, "http timeout".into()),
+            Err(_) => pipe.fail(err::TIMEOUT, crate::lang::t("HTTP не ответил вовремя", "http timeout").into()),
         }
     });
     Ok(h)
@@ -844,14 +854,15 @@ fn parse_http1(resp: &[u8]) -> Option<(Vec<u8>, Vec<u8>)> {
         let mut out = Vec::new();
         let mut at = 0;
         loop {
-            let nl = raw[at..].windows(2).position(|w| w == b"\r\n")? + at;
+            let nl = raw.get(at..)?.windows(2).position(|w| w == b"\r\n")? + at;
             let size = usize::from_str_radix(std::str::from_utf8(&raw[at..nl]).ok()?.split(';').next()?.trim(), 16).ok()?;
             at = nl + 2;
             if size == 0 {
                 break;
             }
-            out.extend_from_slice(raw.get(at..at + size)?);
-            at += size + 2;
+            let stop = at.checked_add(size)?;
+            out.extend_from_slice(raw.get(at..stop)?);
+            at = stop.checked_add(2)?;
         }
         out
     } else {
@@ -876,7 +887,6 @@ mod tests {
             "172.20.0.1",
             "169.254.1.1",
             "100.64.0.1",
-            "198.18.0.5",
             "0.0.0.0",
             "::1",
             "fd00::1",
@@ -886,7 +896,8 @@ mod tests {
         ] {
             assert!(is_local(ip.parse().unwrap()), "{ip}");
         }
-        for ip in ["1.1.1.1", "203.0.113.5", "2001:db8::1", "100.128.0.1"] {
+        assert!(is_local(std::net::IpAddr::V4(crate::dns::fake::ip_for("plugin.test"))));
+        for ip in ["1.1.1.1", "203.0.113.5", "2001:db8::1", "100.128.0.1", "198.18.0.5"] {
             assert!(!is_local(ip.parse().unwrap()), "{ip}");
         }
     }
@@ -910,6 +921,15 @@ mod tests {
         let (_, body) = parse_http1(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nabc\r\n2;x=y\r\nde\r\n0\r\n\r\n").unwrap();
         assert_eq!(body, b"abcde");
         assert!(parse_http1(b"garbage").is_none());
+        for cut in ["3\r\nabc", "3\r\nabc\r\n", "ffffffffffffffff\r\nabc", "fffffffffffffffe\r\nabc", "5\r\nabc", ""] {
+            assert!(parse_http1(format!("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n{cut}").as_bytes()).is_none(), "{cut:?}");
+        }
+        for (url, host, port) in
+            [("[::1]", "[::1]", 443), ("[::1]:8443", "[::1]", 8443), ("a.example", "a.example", 443), ("a.example:80", "a.example", 80)]
+        {
+            assert_eq!(split_port(url, 443), Some((host.to_string(), port)));
+        }
+        assert_eq!(split_port("a.example:x", 443), None);
     }
 
     #[test]

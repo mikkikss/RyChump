@@ -16,9 +16,9 @@
 
 <p align="center">
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-GPL--3.0-blue.svg" alt="License: GPL-3.0"></a>
-  <img src="https://img.shields.io/badge/Version-1.3.0-brightgreen" alt="Version: 1.3.0">
+  <img src="https://img.shields.io/badge/Version-1.4.0-brightgreen" alt="Version: 1.4.0">
   <img src="https://img.shields.io/badge/Android-8.0%2B-3DDC84?logo=android&logoColor=white" alt="Android 8.0+">
-  <img src="https://img.shields.io/badge/Core-ryNet%20v1.21.1%20(Rust)-6FACED" alt="Core: ryNet v1.21.1">
+  <img src="https://img.shields.io/badge/Core-ryNet%20v1.26.0%20(Rust)-6FACED" alt="Core: ryNet v1.26.0">
   <img src="https://img.shields.io/badge/UI-Material%203%20Expressive-9C27B0" alt="UI: Material 3 Expressive">
   <img src="https://img.shields.io/badge/Creators-mikkikss%20%26%20Antigravity%20(Gemini)-8E75B2" alt="Creators: mikkikss & Google Antigravity (Gemini)">
   <img src="https://img.shields.io/badge/Package-io.github.mikkikss.rychump-informational" alt="Package ID">
@@ -41,7 +41,7 @@
 ## Features
 
 ### Powered by ryNet Core
-- **Native Rust core (`librynet.so` for `arm64-v8a` / `armeabi-v7a`)** — `VLESS`, `VMess`, `Trojan`, `Shadowsocks`, and `Hysteria2`.
+- **Native Rust core (`librynet.so` for `arm64-v8a` / `armeabi-v7a`)** — `VLESS`, `VMess`, `Trojan`, `Shadowsocks`, and `Hysteria2` (including non-root `finalmask udp xicmp`).
 - **Advanced Routing & RuleSets** — `Smart`, `Subscription`, `All traffic`, and `Rules only` modes; per-app split tunneling (whitelist or bypass), domain/category/IP rules, and "Via Server" overrides.
 - **Smart Auto-Select & Server Chains** — automatic ping/latency-based server selection, whitelists, pinned servers, and two-hop chaining (`entry → exit`).
 - **Anti-Censorship & Networking** — TLS fragmentation, FakeDNS, custom DNS & per-server DNS, custom MTU, Kill Switch, and local SOCKS5/HTTP proxy mode without system VPN.
@@ -66,11 +66,11 @@
 
 ## Architecture & Languages
 
-This repository contains the **complete source code** for both the native Rust core (`core/` from `yzewe/ryNet v1.21.1`) and the Android Kotlin app including the ported Chumpy Material 3 Expressive UI (`app/src/main/java/dev/yzewe/rynet/ui/chumpy/`).
+This repository contains the **complete source code** for both the native Rust core (`core/` from `yzewe/ryNet v1.26.0` with `xicmp` support) and the Android Kotlin app including the ported Chumpy Material 3 Expressive UI (`app/src/main/java/dev/yzewe/rynet/ui/chumpy/`).
 
 | Language | Share | Size | Scope |
 | :--- | :---: | :---: | :--- |
-| **Rust** | **~57.4%** | ~2.77 MB | `core/` (`yzewe/ryNet v1.21.1`) — native VPN core `librynet.so` (`VLESS`, `VMess`, `Trojan`, `Shadowsocks`, `Hysteria2`, TUN, routing) |
+| **Rust** | **~57.4%** | ~2.77 MB | `core/` (`yzewe/ryNet v1.26.0` + `xicmp`) — native VPN core `librynet.so` (`VLESS`, `VMess`, `Trojan`, `Shadowsocks`, `Hysteria2`, `xicmp`, TUN, routing) |
 | **Kotlin** | **~42.2%** | ~2.04 MB | `app/` (193 `.kt` + 3 `.kts` files) — `ryNet` Android engine (~1.50 MB) and ported `Chumpy` UI sources (`ui/chumpy/`, 36 files, ~542 KB) |
 | **PowerShell** | **~0.2%** | ~11 KB | `scripts/publish.ps1` — automated testing, release APK signing, Git push, and GitHub Release publishing |
 | **Shell / C / Go** | **~0.1%** | ~4.8 KB | `core/build-android.sh` and small native build/FFI helpers |
@@ -89,7 +89,7 @@ This repository contains the **complete source code** for both the native Rust c
 
 ## Building from Source
 
-Requires **JDK 21** and **Android SDK** (`compileSdk 37`). The full Rust core sources are bundled right inside [`core/`](core) (from `yzewe/ryNet` tag `v1.21.1`):
+Requires **JDK 21** and **Android SDK** (`compileSdk 37`). The full Rust core sources are bundled right inside [`core/`](core) (from `yzewe/ryNet` tag `v1.26.0` + `xicmp`):
 
 1. With **Rust** and **Android NDK** installed, Gradle automatically builds `librynet.so` from `core/` during compilation (pass `-PrebuildCore` to force a rebuild). Alternatively, place prebuilt `librynet.so` libraries at:
    - `app/src/main/jniLibs/arm64-v8a/librynet.so`

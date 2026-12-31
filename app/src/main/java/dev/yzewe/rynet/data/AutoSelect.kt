@@ -383,6 +383,7 @@ object AutoSelect {
                     val json = runCatching {
                         JSONObject(
                             Native.ping(
+                                Native.PING_AUTO,
                                 run.service, group.first().body, JSONArray(names).toString(), PingMode.Proxy.code,
                                 names.size.coerceIn(1, s.pingParallel.coerceAtLeast(1)), timeout, sink, url, tune
                             )

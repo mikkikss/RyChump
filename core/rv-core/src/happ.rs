@@ -1,4 +1,7 @@
+use rv_config::links::{b64_text, percent_decode};
 use serde_json::{Value, json};
+
+use crate::lang::t;
 
 pub struct Tags<'a> {
     pub direct: &'a str,
@@ -60,47 +63,24 @@ pub fn rules(p: &Value, t: &Tags) -> Vec<Value> {
     out
 }
 
-fn decode_b64(s: &str) -> Option<String> {
-    use base64::Engine;
-    use base64::engine::general_purpose::{STANDARD, STANDARD_NO_PAD, URL_SAFE, URL_SAFE_NO_PAD};
-    let t = s.trim();
-    [STANDARD, URL_SAFE, STANDARD_NO_PAD, URL_SAFE_NO_PAD]
-        .iter()
-        .find_map(|e| e.decode(t.trim_end_matches('=')).ok().or_else(|| e.decode(t).ok()))
-        .and_then(|b| String::from_utf8(b).ok())
-}
-
-fn unescape(s: &str) -> String {
-    let b = s.as_bytes();
-    let mut out = Vec::with_capacity(b.len());
-    let mut i = 0;
-    while i < b.len() {
-        if b[i] == b'%'
-            && i + 2 < b.len()
-            && let (Some(h), Some(l)) = ((b[i + 1] as char).to_digit(16), (b[i + 2] as char).to_digit(16))
-        {
-            out.push((h << 4 | l) as u8);
-            i += 3;
-        } else {
-            out.push(b[i]);
-            i += 1;
-        }
-    }
-    String::from_utf8_lossy(&out).into_owned()
+fn foreign() -> String {
+    t("Это не профиль маршрутов Happ или v2RayTun", "Not a Happ or v2RayTun routing profile").into()
 }
 
 pub fn parse_profile(input: &str) -> Result<Value, String> {
     let text = input.trim();
     let mut data = text;
-    if let Some(at) = text.to_ascii_lowercase().find("://") {
+    if !text.starts_with('{')
+        && let Some(at) = text.to_ascii_lowercase().find("://")
+    {
         let rest = &text[at + 3..];
         let rest = rest.strip_prefix("routing/").or_else(|| rest.strip_prefix("import-routing/")).unwrap_or(rest);
         let rest = rest.strip_prefix("add/").or_else(|| rest.strip_prefix("onadd/")).unwrap_or(rest);
         data = rest.split_once("?data=").map_or(rest, |(_, d)| d);
     }
     let data = data.trim().trim_start_matches("base64:");
-    let json = if data.starts_with('{') { data.to_string() } else { decode_b64(&unescape(data)).ok_or("not a routing profile")? };
-    serde_json::from_str::<Value>(&json).ok().filter(Value::is_object).ok_or_else(|| "not a routing profile".to_string())
+    let json = if data.starts_with('{') { data.to_string() } else { b64_text(&percent_decode(data)).ok_or_else(foreign)? };
+    serde_json::from_str::<Value>(&json).ok().filter(Value::is_object).ok_or_else(foreign)
 }
 
 fn domain_rule(d: &str, target: &str) -> Option<String> {
@@ -161,7 +141,7 @@ pub fn import_rules(input: &str) -> Result<(String, Vec<String>), String> {
     let p = parse_profile(input)?;
     let (text, skipped) = to_rules_text(&p);
     if text.lines().count() <= 1 {
-        return Err("routing profile has no rules".into());
+        return Err(t("В профиле маршрутов нет правил", "The routing profile has no rules").into());
     }
     Ok((text, skipped))
 }

@@ -2,7 +2,7 @@ pub fn parse_list(s: &str) -> Result<Vec<String>, String> {
     let mut out: Vec<String> = Vec::new();
     for n in s.split([',', ';', '\n', '\r']).map(str::trim).filter(|n| !n.is_empty()) {
         if n.contains(['\\', '/']) {
-            return Err(format!("{n}: нужно имя файла (chrome.exe), не путь"));
+            return Err(crate::tr!("{n}: укажите имя файла (chrome.exe), а не путь", "{n}: enter a file name (chrome.exe), not a path"));
         }
         if !out.iter().any(|o| o.eq_ignore_ascii_case(n)) {
             out.push(n.to_string());
@@ -61,15 +61,7 @@ mod tests {
         let tr = rv_rules::mihomo::translate(text, &t);
         assert!(tr.warnings.is_empty(), "{:?}", tr.warnings);
         let r = Router::new(&serde_json::json!({ "rules": tr.rules }), &Default::default()).unwrap();
-        let ctx = RouteCtx {
-            domain: Some("example.com"),
-            ip: None,
-            port: 443,
-            network: Network::Tcp,
-            protocol: None,
-            inbound_tag: None,
-            process: Some(process),
-        };
+        let ctx = RouteCtx { process: Some(process), ..RouteCtx::new(Some("example.com"), None, 443, Network::Tcp) };
         match r.route(&ctx) {
             rv_rules::Decision::Outbound(t) => t,
             _ => "none".into(),

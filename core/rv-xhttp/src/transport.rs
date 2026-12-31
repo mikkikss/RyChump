@@ -1,4 +1,5 @@
 use std::cell::{Cell, RefCell};
+use std::collections::BTreeSet;
 use std::future::Future;
 use std::io;
 use std::pin::Pin;
@@ -97,7 +98,7 @@ impl SendBody {
         }
         Ok(())
     }
-    fn acked(&self) -> Option<LocalBoxFuture<()>> {
+    fn acked(&self) -> Option<LocalBoxFuture<bool>> {
         match self {
             Self::H2(_) => None,
             Self::H3(s) => Some(Box::pin(s.acked())),
@@ -114,7 +115,7 @@ fn auto_gzip(req: &request::Request) -> bool {
         && crate::browser::get(&req.headers, "Range").is_none()
 }
 
-fn h2err(e: h2::Error) -> io::Error {
+pub fn h2err(e: h2::Error) -> io::Error {
     if e.is_io() {
         return e.into_io().unwrap();
     }
@@ -125,13 +126,6 @@ fn h2err(e: h2::Error) -> io::Error {
         return io::Error::new(io::ErrorKind::ConnectionReset, format!("stream reset by server ({r:?})"));
     }
     io::Error::other(e)
-}
-
-static QUIET: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-const QUIET_PERIOD: Duration = Duration::from_secs(240);
-
-pub fn set_quiet(on: bool) {
-    QUIET.store(on, std::sync::atomic::Ordering::Relaxed);
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -145,7 +139,7 @@ pub async fn drive<T: AsyncRead + AsyncWrite + Unpin>(
     keepalive: Option<(Duration, Duration)>,
     busy: impl Fn() -> bool,
 ) -> Result<(), h2::Error> {
-    drive_observed(connection, keepalive, PingPayload::Random, busy, None, None, false).await
+    drive_observed(connection, keepalive, PingPayload::Random, busy, None, None).await
 }
 
 pub async fn drive_observed<T: AsyncRead + AsyncWrite + Unpin>(
@@ -155,7 +149,6 @@ pub async fn drive_observed<T: AsyncRead + AsyncWrite + Unpin>(
     busy: impl Fn() -> bool,
     activity: Option<crate::activity::Activity>,
     bdp: Option<Rc<crate::activity::Bdp>>,
-    stretch: bool,
 ) -> Result<(), h2::Error> {
     if keepalive.is_none() && bdp.is_none() {
         return connection.await;
@@ -167,8 +160,7 @@ pub async fn drive_observed<T: AsyncRead + AsyncWrite + Unpin>(
     let mut estimate = crate::activity::Estimator::default();
     let mut stale = false;
     'cycle: loop {
-        let quiet = stretch && QUIET.load(std::sync::atomic::Ordering::Relaxed);
-        let period = keepalive.map(|k| if quiet { k.0.max(QUIET_PERIOD) } else { k.0 }).unwrap_or(Duration::from_secs(86400));
+        let period = keepalive.map(|k| k.0).unwrap_or(Duration::from_secs(86400));
         let read_at = activity.as_ref().map(|a| a.last_read()).unwrap_or(last_cycle);
         let deadline = read_at.max(last_cycle) + period;
         let bdp_wakeup = async {
@@ -250,7 +242,11 @@ pub async fn drive_observed<T: AsyncRead + AsyncWrite + Unpin>(
         last_cycle = tokio::time::Instant::now();
         if measuring && let Some(b) = &bdp {
             let current = b.current();
-            let next = estimate.update(current, b.finish(), sent.elapsed());
+            let sample = b.finish();
+            if crate::activity::Estimator::limited(current, sample) {
+                rv_net::pace::hold();
+            }
+            let next = estimate.update(current, sample, sent.elapsed());
             if next > current {
                 connection.widen_receive_window(next);
                 connection.set_initial_window_size(next)?;
@@ -274,7 +270,6 @@ struct Conn {
     idle_close: Duration,
     waiting: Cell<usize>,
     starved_since: Cell<Option<Instant>>,
-    _awake: Option<rv_stats::KeepAlive>,
 }
 
 const STARVED: Duration = Duration::from_millis(500);
@@ -492,7 +487,7 @@ impl Transport {
         let mut h2_driver = None;
         let send = if let Some(connect) = &self.h3_connect {
             let (quic, endpoint) = connect().await?;
-            Client::H3(http3::Client::new(quic, endpoint).await?)
+            Client::H3(http3::Client::new(quic, endpoint, self.h3_keepalive).await?)
         } else {
             let io = (self.connect)().await?;
             let io = crate::activity::FrameFlush::new(io, crate::activity::Records::GoHttp2);
@@ -530,7 +525,6 @@ impl Transport {
             idle_close: if self.h3_connect.is_some() { self.h3_idle } else { IDLE_CLOSE },
             waiting: Cell::new(0),
             starved_since: Cell::new(None),
-            _awake: (self.h3_connect.is_some() && self.h3_keepalive).then(rv_stats::KeepAlive::new),
         });
         if let Some((connection, activity)) = h2_driver {
             let dead = dead.clone();
@@ -540,12 +534,10 @@ impl Transport {
                 n if n > 0 => n as u64,
                 _ => 0,
             };
-            let default_period = x.h_keep_alive_period == 0;
             let keepalive = (period > 0).then(|| (Duration::from_secs(period), Duration::from_secs(15)));
             tokio::task::spawn_local(async move {
                 let busy = move || weak.upgrade().is_some_and(|c| c.active.get() > 0);
-                if let Err(e) = drive_observed(connection, keepalive, PingPayload::Random, busy, Some(activity), None, default_period).await
-                {
+                if let Err(e) = drive_observed(connection, keepalive, PingPayload::Random, busy, Some(activity), None).await {
                     tracing::debug!("xhttp h2 connection: {e}");
                 }
                 dead.set(true);
@@ -664,14 +656,33 @@ impl Transport {
                 let up = self.cfg.stream_request(Some(&sid), true);
                 let up_lease = if self.download.is_some() || lease.conn.full(0) { self.conn().await? } else { lease.again() };
                 let (up_lease, up_resp, send) = self.request_fresh(up_lease, &up, true).await?;
+                let (upload, dropped) = Upload::new();
+                let (state, idle) = (upload.state.clone(), up_lease.conn.idle_close.min(UPLOAD_TIMEOUT));
                 tokio::task::spawn_local(async move {
-                    if let Ok(r) = up_resp.await {
-                        let mut body = r.into_body();
-                        let _ = tokio::io::copy(&mut body, &mut tokio::io::sink()).await;
+                    let answer = async {
+                        match up_resp.await {
+                            Ok(r) => {
+                                if r.status() != 200 {
+                                    state.end(true);
+                                }
+                                let _ = tokio::io::copy(&mut r.into_body(), &mut tokio::io::sink()).await;
+                                state.end(false);
+                            }
+                            Err(_) => state.end(!state.closed.get()),
+                        }
+                    };
+                    let abandoned = async {
+                        let _ = dropped.await;
+                        tokio::time::sleep(idle).await;
+                    };
+                    tokio::select! {
+                        () = answer => {}
+                        () = abandoned => {}
                     }
                 });
                 let mut s = HttpStream::new(resp, send, lease, auto_gzip(&down));
                 s.up_lease = Some(up_lease);
+                s.upload = Some(upload);
                 Ok(Box::new(s))
             }
             Mode::PacketUp => {
@@ -705,6 +716,8 @@ impl Transport {
 async fn uploader(t: Rc<Transport>, mut up: Lease, sid: String, mut rx: mpsc::Receiver<Vec<u8>>) {
     let slots = std::sync::Arc::new(tokio::sync::Semaphore::new(UPLOAD_INFLIGHT));
     let failed = Rc::new(tokio::sync::Notify::new());
+    let unanswered = Rc::new(RefCell::new(BTreeSet::new()));
+    let answered = Rc::new(tokio::sync::Notify::new());
     let mut seq: u64 = 0;
     let mut last: Option<Instant> = None;
     loop {
@@ -722,8 +735,16 @@ async fn uploader(t: Rc<Transport>, mut up: Lease, sid: String, mut rx: mpsc::Re
             }
         }
         let Ok(slot) = slots.clone().acquire_owned().await else { return };
+        while unanswered.borrow().first().is_some_and(|first| seq - first >= UPLOAD_AHEAD) {
+            tokio::select! {
+                _ = answered.notified() => {}
+                _ = failed.notified() => return,
+            }
+        }
         last = Some(Instant::now());
         let req = t.cfg.packet_request(&sid, seq, chunk);
+        let sent = seq;
+        unanswered.borrow_mut().insert(sent);
         seq += 1;
         if !up.conn.reusable(Instant::now()) || up.conn.full(1) {
             up = match t.conn().await {
@@ -740,12 +761,15 @@ async fn uploader(t: Rc<Transport>, mut up: Lease, sid: String, mut rx: mpsc::Re
                 let acked = send.as_ref().and_then(SendBody::acked);
                 drop(send);
                 let lease = up.again();
-                let failed = failed.clone();
+                let (failed, unanswered, answered) = (failed.clone(), unanswered.clone(), answered.clone());
                 tokio::task::spawn_local(async move {
-                    let _lease = lease;
                     let _slot = slot;
-                    if let Some(acked) = acked {
-                        acked.await;
+                    let heard = match acked {
+                        Some(acked) => acked.await,
+                        None => true,
+                    };
+                    if !heard {
+                        lease.conn.dead.set(true);
                     }
                     let answer = async {
                         match resp.await {
@@ -763,10 +787,13 @@ async fn uploader(t: Rc<Transport>, mut up: Lease, sid: String, mut rx: mpsc::Re
                             }
                         }
                     };
-                    let ok = tokio::time::timeout(UPLOAD_TIMEOUT, answer).await.unwrap_or_else(|_| {
+                    let limit = if heard { UPLOAD_TIMEOUT } else { Duration::ZERO };
+                    let ok = tokio::time::timeout(limit, answer).await.unwrap_or_else(|_| {
                         tracing::debug!("xhttp upload: no response");
                         false
                     });
+                    unanswered.borrow_mut().remove(&sent);
+                    answered.notify_one();
                     if !ok {
                         failed.notify_one();
                     }
@@ -781,11 +808,45 @@ async fn uploader(t: Rc<Transport>, mut up: Lease, sid: String, mut rx: mpsc::Re
 }
 
 const UPLOAD_INFLIGHT: usize = 8;
+const UPLOAD_AHEAD: u64 = 30;
 const UPLOAD_TIMEOUT: Duration = Duration::from_secs(30);
 
+#[derive(Default)]
+struct UploadState {
+    ended: Cell<bool>,
+    refused: Cell<bool>,
+    closed: Cell<bool>,
+    reader: Cell<Option<std::task::Waker>>,
+    writer: Cell<Option<std::task::Waker>>,
+}
+
+impl UploadState {
+    fn end(&self, refused: bool) {
+        self.ended.set(true);
+        self.refused.set(self.refused.get() || refused);
+        for w in [self.reader.take(), self.writer.take()].into_iter().flatten() {
+            w.wake();
+        }
+    }
+}
+
+struct Upload {
+    state: Rc<UploadState>,
+    _alive: tokio::sync::oneshot::Sender<()>,
+}
+
+impl Upload {
+    fn new() -> (Self, tokio::sync::oneshot::Receiver<()>) {
+        let (alive, dropped) = tokio::sync::oneshot::channel();
+        (Self { state: Default::default(), _alive: alive }, dropped)
+    }
+}
+
 struct HttpStream {
+    upload: Option<Upload>,
+    got: bool,
     resp: Option<ResponseFuture>,
-    recv: Option<Body>,
+    recv: Option<Decoded<ReadBody>>,
     auto_gzip: bool,
     send: Option<SendBody>,
     _lease: Lease,
@@ -821,7 +882,35 @@ impl Drop for HttpStream {
 
 impl HttpStream {
     fn new(resp: ResponseFuture, send: Option<SendBody>, lease: Lease, auto_gzip: bool) -> Self {
-        Self { resp: Some(resp), recv: None, auto_gzip, send, _lease: lease, up_lease: None, write_closed: false, waiting: false }
+        Self {
+            upload: None,
+            got: false,
+            resp: Some(resp),
+            recv: None,
+            auto_gzip,
+            send,
+            _lease: lease,
+            up_lease: None,
+            write_closed: false,
+            waiting: false,
+        }
+    }
+
+    fn poll_down(&mut self, cx: &mut Context<'_>, buf: &mut ReadBuf<'_>) -> Poll<io::Result<()>> {
+        if let Some(resp) = self.resp.as_mut() {
+            let response = ready!(resp.as_mut().poll(cx))?;
+            self.resp = None;
+            if response.status() != 200 {
+                return Poll::Ready(Err(io::Error::other(format!("xhttp: status {}", response.status()))));
+            }
+            let gzip =
+                self.auto_gzip && response.headers().get("content-encoding").is_some_and(|v| v.as_bytes().eq_ignore_ascii_case(b"gzip"));
+            self.recv = Some(Decoded::new(response.into_body(), gzip));
+        }
+        match &mut self.recv {
+            Some(body) => Pin::new(body).poll_read(cx, buf),
+            None => Poll::Ready(Ok(())),
+        }
     }
 }
 
@@ -851,45 +940,45 @@ impl AsyncRead for H2Body {
         }
     }
 }
-enum Body {
-    Plain(ReadBody),
-    Gzip(Box<async_compression::tokio::bufread::GzipDecoder<tokio::io::BufReader<ReadBody>>>),
+enum Decoded<R> {
+    Plain(R),
+    Gzip(Box<async_compression::tokio::bufread::GzipDecoder<tokio::io::BufReader<R>>>),
 }
-impl AsyncRead for Body {
+impl<R: AsyncRead> Decoded<R> {
+    fn new(r: R, gzip: bool) -> Self {
+        if gzip {
+            Self::Gzip(Box::new(async_compression::tokio::bufread::GzipDecoder::new(tokio::io::BufReader::new(r))))
+        } else {
+            Self::Plain(r)
+        }
+    }
+}
+impl<R: AsyncRead + Unpin> AsyncRead for Decoded<R> {
     fn poll_read(self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &mut ReadBuf<'_>) -> Poll<io::Result<()>> {
         match self.get_mut() {
-            Self::Plain(body) => Pin::new(body.as_mut()).poll_read(cx, buf),
+            Self::Plain(body) => Pin::new(body).poll_read(cx, buf),
             Self::Gzip(body) => Pin::new(body.as_mut()).poll_read(cx, buf),
         }
     }
 }
 impl AsyncRead for HttpStream {
     fn poll_read(mut self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &mut ReadBuf<'_>) -> Poll<io::Result<()>> {
-        if let Some(resp) = self.resp.as_mut() {
-            let response = ready!(resp.as_mut().poll(cx))?;
-            self.resp = None;
-            if response.status() != 200 {
-                return Poll::Ready(Err(io::Error::other(format!("xhttp: status {}", response.status()))));
+        let before = buf.filled().len();
+        let polled = self.poll_down(cx, buf);
+        self.got |= buf.filled().len() > before;
+        if let (Poll::Pending, false, Some(up)) = (&polled, self.got, &self.upload) {
+            if up.state.refused.get() {
+                return Poll::Ready(Err(io::Error::other("xhttp: the server refused the upload")));
             }
-            let gzip =
-                self.auto_gzip && response.headers().get("content-encoding").is_some_and(|v| v.as_bytes().eq_ignore_ascii_case(b"gzip"));
-            let body = response.into_body();
-            self.recv = Some(if gzip {
-                Body::Gzip(Box::new(async_compression::tokio::bufread::GzipDecoder::new(tokio::io::BufReader::new(body))))
-            } else {
-                Body::Plain(body)
-            });
+            up.state.reader.set(Some(cx.waker().clone()));
         }
-        match &mut self.recv {
-            Some(body) => Pin::new(body).poll_read(cx, buf),
-            None => Poll::Ready(Ok(())),
-        }
+        polled
     }
 }
 
 impl AsyncWrite for HttpStream {
     fn poll_write(mut self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &[u8]) -> Poll<io::Result<usize>> {
-        if self.write_closed {
+        if self.write_closed || self.upload.as_ref().is_some_and(|u| u.state.ended.get()) {
             return Poll::Ready(Err(io::ErrorKind::BrokenPipe.into()));
         }
         let Some(send) = self.send.as_mut() else {
@@ -900,6 +989,9 @@ impl AsyncWrite for HttpStream {
         }
         let polled = Pin::new(send).poll_write(cx, buf);
         self.set_waiting(polled.is_pending());
+        if let (Poll::Pending, Some(up)) = (&polled, &self.upload) {
+            up.state.writer.set(Some(cx.waker().clone()));
+        }
         polled
     }
     fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
@@ -911,6 +1003,9 @@ impl AsyncWrite for HttpStream {
     fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
         if self.write_closed {
             return Poll::Ready(Ok(()));
+        }
+        if let Some(up) = &self.upload {
+            up.state.closed.set(true);
         }
         if let Some(s) = self.send.as_mut() {
             if matches!(s, SendBody::H3(_)) {
@@ -1229,7 +1324,6 @@ mod tests {
                     || true,
                     Some(activity),
                     None,
-                    false,
                 ));
                 let (mut reader, mut writer) = tokio::io::split(peer);
                 let mut preface = [0; 24];
@@ -1269,58 +1363,6 @@ mod tests {
                 driver.abort();
             })
             .await;
-    }
-
-    #[tokio::test(flavor = "current_thread", start_paused = true)]
-    async fn quiet_screen_stretches_only_the_default_keepalive() {
-        use tokio::io::AsyncReadExt;
-        set_quiet(true);
-        tokio::task::LocalSet::new()
-            .run_until(async {
-                let (client, peer) = tokio::io::duplex(65536);
-                let (io, activity) = crate::activity::ActivityIo::new(client);
-                let (_send, conn) = h2::client::handshake(io).await.unwrap();
-                let driver = tokio::task::spawn_local(drive_observed(
-                    conn,
-                    Some((Duration::from_secs(45), Duration::from_secs(15))),
-                    PingPayload::Random,
-                    || true,
-                    Some(activity),
-                    None,
-                    true,
-                ));
-                let (mut reader, _writer) = tokio::io::split(peer);
-                let mut preface = [0; 24];
-                reader.read_exact(&mut preface).await.unwrap();
-                let first_ping = tokio::task::spawn_local(async move {
-                    loop {
-                        let mut h = [0; 9];
-                        reader.read_exact(&mut h).await.unwrap();
-                        let n = u32::from_be_bytes([0, h[0], h[1], h[2]]) as usize;
-                        let mut data = vec![0; n];
-                        reader.read_exact(&mut data).await.unwrap();
-                        if h[3] == 6 && h[4] == 0 {
-                            return;
-                        }
-                    }
-                });
-                for _ in 0..10 {
-                    tokio::task::yield_now().await;
-                }
-                tokio::time::advance(Duration::from_secs(230)).await;
-                for _ in 0..10 {
-                    tokio::task::yield_now().await;
-                }
-                assert!(!first_ping.is_finished(), "default keepalive pinged with the screen off before 4 minutes");
-                tokio::time::advance(Duration::from_secs(11)).await;
-                for _ in 0..10 {
-                    tokio::task::yield_now().await;
-                }
-                assert!(first_ping.is_finished(), "no PING after 4 minutes with the screen off");
-                driver.abort();
-            })
-            .await;
-        set_quiet(false);
     }
 
     #[tokio::test(flavor = "current_thread", start_paused = true)]
@@ -1440,8 +1482,7 @@ mod tests {
                     let (busy, count, sampler) = (active.clone(), polls.clone(), bdp.clone());
                     let driver = tokio::task::spawn_local(async move {
                         let keepalive = (!measuring).then_some((Duration::from_secs(1), Duration::from_secs(5)));
-                        let mut f =
-                            Box::pin(drive_observed(conn, keepalive, PingPayload::Random, move || busy.get(), None, sampler, false));
+                        let mut f = Box::pin(drive_observed(conn, keepalive, PingPayload::Random, move || busy.get(), None, sampler));
                         std::future::poll_fn(|cx| {
                             count.set(count.get() + 1);
                             f.as_mut().poll(cx)
@@ -1739,6 +1780,176 @@ mod tests {
                 let mut seqs = received.borrow().1.clone();
                 seqs.sort();
                 assert_eq!(seqs, (0..seqs.len()).collect::<Vec<_>>());
+            })
+            .await;
+    }
+
+    #[tokio::test(flavor = "current_thread", start_paused = true)]
+    async fn packet_up_does_not_run_far_ahead_of_a_stuck_post() {
+        use tokio::io::AsyncWriteExt;
+        tokio::task::LocalSet::new()
+            .run_until(async {
+                let seen = Rc::new(RefCell::new(Vec::new()));
+                let release = Rc::new(tokio::sync::Notify::new());
+                let (taken, go) = (seen.clone(), release.clone());
+                let connect: Connector = Rc::new(move || {
+                    let (seen, go) = (taken.clone(), go.clone());
+                    Box::pin(async move {
+                        let (client, server) = tokio::io::duplex(1 << 20);
+                        tokio::task::spawn_local(async move {
+                            let mut h2 = h2::server::handshake(server).await.unwrap();
+                            while let Some(Ok((req, mut respond))) = h2.accept().await {
+                                let (seen, go) = (seen.clone(), go.clone());
+                                tokio::task::spawn_local(async move {
+                                    if req.method() == http::Method::GET {
+                                        let _s = respond.send_response(http::Response::new(()), false).unwrap();
+                                        return std::future::pending::<()>().await;
+                                    }
+                                    let seq: usize = req.uri().path().rsplit('/').next().unwrap().parse().unwrap();
+                                    seen.borrow_mut().push(seq);
+                                    if seq == 0 {
+                                        go.notified().await;
+                                    }
+                                    let _ = respond.send_response(http::Response::new(()), true);
+                                });
+                            }
+                        });
+                        Ok(Box::new(client) as Box<dyn Io>)
+                    })
+                });
+                let cfg = Config::from_json(&serde_json::json!({"mode": "packet-up", "path": "/x", "scMaxEachPostBytes": 1000})).unwrap();
+                let t = Transport::new(cfg, false, "example.com", "1.2.3.4", connect);
+                let mut s = t.open().await.unwrap();
+                let writer = tokio::task::spawn_local(async move {
+                    s.write_all(&[7; 100_000]).await.unwrap();
+                    s.flush().await.unwrap();
+                    s
+                });
+                tokio::time::sleep(Duration::from_secs(10)).await;
+                assert_eq!(seen.borrow().iter().max(), Some(&(UPLOAD_AHEAD as usize - 1)));
+                release.notify_one();
+                let _s = tokio::time::timeout(Duration::from_secs(10), writer).await.unwrap().unwrap();
+                tokio::time::sleep(Duration::from_secs(5)).await;
+                assert_eq!(seen.borrow().len(), 100);
+            })
+            .await;
+    }
+}
+#[cfg(test)]
+mod stream_up {
+    use super::*;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::time::timeout;
+
+    struct Tracked(tokio::io::DuplexStream, Rc<()>);
+    impl AsyncRead for Tracked {
+        fn poll_read(mut self: Pin<&mut Self>, cx: &mut Context<'_>, b: &mut ReadBuf<'_>) -> Poll<io::Result<()>> {
+            Pin::new(&mut self.0).poll_read(cx, b)
+        }
+    }
+    impl AsyncWrite for Tracked {
+        fn poll_write(mut self: Pin<&mut Self>, cx: &mut Context<'_>, b: &[u8]) -> Poll<io::Result<usize>> {
+            Pin::new(&mut self.0).poll_write(cx, b)
+        }
+        fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+            Pin::new(&mut self.0).poll_flush(cx)
+        }
+        fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+            Pin::new(&mut self.0).poll_shutdown(cx)
+        }
+    }
+
+    async fn pair(greeting: &'static [u8]) -> (Rc<Transport>, Box<dyn Io>, h2::server::SendResponse<Bytes>, Weak<()>) {
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let connect: Connector = Rc::new(move || {
+            let tx = tx.clone();
+            Box::pin(async move {
+                let life = Rc::new(());
+                let weak = Rc::downgrade(&life);
+                let (client, server) = tokio::io::duplex(65536);
+                tokio::task::spawn_local(async move {
+                    let mut h = h2::server::handshake(server).await.unwrap();
+                    let mut held = Vec::new();
+                    while let Some(Ok((req, mut reply))) = h.accept().await {
+                        if req.method() == "GET" {
+                            let mut down = reply.send_response(http::Response::new(()), false).unwrap();
+                            down.send_data(Bytes::from_static(greeting), false).unwrap();
+                            held.push(down);
+                        } else {
+                            tx.send((reply, weak.clone())).unwrap();
+                            tokio::task::spawn_local(async move {
+                                let mut body = req.into_body();
+                                while let Some(Ok(_)) = body.data().await {}
+                            });
+                        }
+                    }
+                });
+                Ok(Box::new(Tracked(client, life)) as Box<dyn Io>)
+            })
+        });
+        let cfg = Config::from_json(&serde_json::json!({"mode":"stream-up","path":"/x"})).unwrap();
+        let t = Transport::new(cfg, false, "example.com", "127.0.0.1", connect);
+        let mut s = t.open().await.unwrap();
+        s.write_all(b"request").await.unwrap();
+        s.flush().await.unwrap();
+        let (reply, weak) = timeout(Duration::from_secs(2), rx.recv()).await.unwrap().unwrap();
+        (t, s, reply, weak)
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn refused_upload_reaches_the_reader() {
+        tokio::task::LocalSet::new()
+            .run_until(async {
+                let (_t, mut s, mut reply, _) = pair(b"").await;
+                reply.send_response(http::Response::builder().status(503).body(()).unwrap(), true).unwrap();
+                let mut b = [0; 1];
+                let r = timeout(Duration::from_secs(2), s.read(&mut b)).await;
+                assert!(matches!(r, Ok(Err(_))), "POST failed but read gave {r:?}");
+            })
+            .await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn late_upload_failure_stops_writes_but_not_a_live_download() {
+        tokio::task::LocalSet::new()
+            .run_until(async {
+                let (_t, mut s, mut reply, _) = pair(b"hi").await;
+                let mut b = [0; 2];
+                s.read_exact(&mut b).await.unwrap();
+                reply.send_response(http::Response::builder().status(504).body(()).unwrap(), true).unwrap();
+                assert!(timeout(Duration::from_secs(2), s.read(&mut b)).await.is_err());
+                assert_eq!(s.write(b"x").await.unwrap_err().kind(), io::ErrorKind::BrokenPipe);
+            })
+            .await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_abandoned_upload_frees_its_stream_soon() {
+        tokio::task::LocalSet::new()
+            .run_until(async {
+                let (_t, mut s, mut reply, _) = pair(b"").await;
+                s.shutdown().await.unwrap();
+                drop(s);
+                tokio::time::sleep(UPLOAD_TIMEOUT - Duration::from_secs(1)).await;
+                assert!(timeout(Duration::ZERO, std::future::poll_fn(|cx| reply.poll_reset(cx))).await.is_err());
+                let reset = timeout(Duration::from_secs(5), std::future::poll_fn(|cx| reply.poll_reset(cx))).await;
+                assert!(matches!(reset, Ok(Ok(_))), "{reset:?}");
+            })
+            .await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn unanswered_upload_does_not_hold_the_connection() {
+        tokio::task::LocalSet::new()
+            .run_until(async {
+                let (t, mut s, mut reply, weak) = pair(b"").await;
+                s.shutdown().await.unwrap();
+                drop(s);
+                tokio::time::sleep(IDLE_CLOSE + Duration::from_secs(1)).await;
+                assert!(t.conns.borrow().is_empty());
+                let reset = std::future::poll_fn(|cx| reply.poll_reset(cx));
+                let ended = timeout(Duration::from_secs(1), reset).await.is_ok();
+                assert!(weak.upgrade().is_none(), "client IO still alive, reset={ended}");
             })
             .await;
     }

@@ -287,7 +287,10 @@ class RynetService : VpnService() {
                             wlLastMode = s.wlMode
                             wlLastServers = s.wlServerList()
                             wlLastChainRules = WhitelistBypass.chainRules(s)
-                            runCatching { Native.pingCancel() }
+                            runCatching {
+                                Native.pingCancel(Native.PING_CONNECT)
+                                Native.pingCancel(Native.PING_AUTO)
+                            }
                             Subs.selection(this)?.let { connect(it, auto = s.autoSelect) }
                         }
                     }
@@ -334,7 +337,7 @@ class RynetService : VpnService() {
                 pingQueue.clear()
                 if (pinging) {
                     pingGen++
-                    runCatching { Native.pingCancel() }
+                    runCatching { Native.pingCancel(Native.PING_LIST) }
                     pinging = false
                     pingingSub?.let { sub -> Pings.publish(this, Pings.forSub(this, sub).copy(running = false, done = 0, total = 0, target = null, targets = null)) }
                 }
@@ -526,7 +529,12 @@ class RynetService : VpnService() {
             waitNetwork(sel, gen, auto)
             return
         }
-        if (pinging || connecting.get() > 0) runCatching { Native.pingCancel() }
+        if (connecting.get() > 0) {
+            runCatching {
+                Native.pingCancel(Native.PING_CONNECT)
+                Native.pingCancel(Native.PING_AUTO)
+            }
+        }
         connecting.incrementAndGet()
         connector.execute {
             try {
@@ -841,7 +849,7 @@ class RynetService : VpnService() {
             if (gen != generation) return null
             val r = runCatching {
                 CaRoots.ensure()
-                JSONObject(Native.ping(this, config, JSONArray(listOf(targetProfile)).toString(), PingMode.Proxy.code, 1, timeout, null, settings.pingUrl, tune)).opt(targetProfile)
+                JSONObject(Native.ping(Native.PING_CONNECT, this, config, JSONArray(listOf(targetProfile)).toString(), PingMode.Proxy.code, 1, timeout, null, settings.pingUrl, tune)).opt(targetProfile)
             }.getOrElse { return it.message ?: it.toString() }
             if (r is Number && r.toInt() >= 0) return null
             why = (r as? String)?.takeIf { it.isNotBlank() } ?: tr("Таймаут: сервер не ответил вовремя", "Timeout: the server didn't respond in time")
@@ -1249,7 +1257,14 @@ class RynetService : VpnService() {
         unwatchWifi()
         unwatchLock()
         generation++
-        if (pinging || connecting.get() > 0) runCatching { Native.pingCancel() }
+        if (pinging || connecting.get() > 0) {
+            runCatching {
+                Native.pingCancel(Native.PING_CONNECT)
+                Native.pingCancel(Native.PING_AUTO)
+                Native.pingCancel(Native.PING_LIVE)
+                if (pinging) Native.pingCancel(Native.PING_LIST)
+            }
+        }
         val was = VpnState.load(this).status
         wlClearOnDisconnect()
         stopCore()
@@ -1513,6 +1528,12 @@ class RynetService : VpnService() {
                 }
             trimSoon()
         }
+    }
+
+    @Suppress("unused")
+    fun onServerBack() {
+        val l = live ?: return
+        main.post { if (live === l) runCatching { clearFailing() } }
     }
 
     @Suppress("unused")

@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["rv-plugin-abi", "rv-config", "rv-tls", "rv-net", "rv-vless", "rv-core", "rv-cli", "rv-tun", "rv-android", "rv-rules", "rv-xhttp", "rv-stats", "rv-desktop", "rv-host", "rv-ios"]
+members = ["rv-plugin-abi", "rv-config", "rv-tls", "rv-net", "rv-vless", "rv-core", "rv-cli", "rv-tun", "rv-android", "rv-rules", "rv-xhttp", "rv-stats", "rv-desktop", "rv-dbus", "rv-tray", "rv-host", "rv-ios", "rv-service"]
 
 [workspace.package]
 edition = "2024"
@@ -20,6 +20,15 @@ opt-level = 2
 [profile.release.package]
 rv-tun.opt-level = 3
 rv-tls.opt-level = 3
+rv-core.opt-level = 3
+rv-vless.opt-level = 3
+quinn-proto.opt-level = 3
+ring.opt-level = 3
+blake2.opt-level = 3
+blake3.opt-level = 3
+aes.opt-level = 3
+ctr.opt-level = 3
+chacha20.opt-level = 3
 ml-kem.opt-level = 3
 module-lattice.opt-level = 3
 hybrid-array.opt-level = 3

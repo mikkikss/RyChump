@@ -9,10 +9,7 @@ use std::{
     net::{IpAddr, SocketAddr},
     time::Duration,
 };
-use tokio::{
-    io::{AsyncReadExt, AsyncWriteExt, BufReader},
-    sync::mpsc,
-};
+use tokio::io::{AsyncReadExt, AsyncWriteExt, BufReader};
 
 pub struct BasicProxy {
     pub stream: Stream,
@@ -20,6 +17,7 @@ pub struct BasicProxy {
     version: Option<SocksVersion>,
     protect: Option<Protect>,
     family: rv_config::Family,
+    udp_mask: bool,
 }
 
 fn invalid(s: &str) -> io::Error {
@@ -44,7 +42,7 @@ impl BasicProxy {
             }
         }
         let stream = Stream::new(profile, &ob, &server.address, server.port, protect.clone())?;
-        Ok(Self { stream, server, version, protect, family: ob.stream.sockopt.family })
+        Ok(Self { stream, server, version, protect, family: ob.stream.sockopt.family, udp_mask: ob.stream.finalmask.custom_udp() })
     }
 
     pub fn udp_allowed(&self) -> bool {
@@ -72,14 +70,17 @@ impl BasicProxy {
             .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "proxy handshake timed out"))?
     }
 
-    pub async fn udp_session(
+    pub(crate) async fn udp_session(
         &self,
         first: (SocketAddr, Vec<u8>),
-        rx: &mut mpsc::Receiver<(SocketAddr, Vec<u8>)>,
+        rx: &mut crate::UdpIn<'_>,
         reply: &dyn Fn(SocketAddr, &[u8]),
     ) -> Result<(), Error> {
         if !self.udp_allowed() {
             return Err(Error::Unsupported("UDP requires unchained SOCKS5".into()));
+        }
+        if self.udp_mask {
+            return Err(Error::Unsupported("finalmask udp header-custom over SOCKS5".into()));
         }
         let (mut control, bound, port) = tokio::time::timeout(Duration::from_secs(10), async {
             let mut control = self.stream.open().await?;
@@ -103,6 +104,7 @@ impl BasicProxy {
         socket.connect(SocketAddr::new(ip, port)).await?;
         if let Some(packet) = udp_packet(first.0, &first.1) {
             socket.send(&packet).await?;
+            rv_stats::add(rv_stats::Slot::VpnUp, first.1.len() as u64);
         }
         let mut buffer = vec![0u8; 65536];
         let mut closed = [0u8; 1];
@@ -115,6 +117,7 @@ impl BasicProxy {
                     let Some((dest,data)) = packet else { return Ok(()) };
                     let Some(packet) = udp_packet(dest,&data) else { continue };
                     socket.send(&packet).await?;
+                    rv_stats::add(rv_stats::Slot::VpnUp, data.len() as u64);
                     crate::udp_touch(&mut last,idle.as_mut(),UDP_IDLE);
                 }
                 n = socket.recv(&mut buffer) => {
@@ -123,14 +126,18 @@ impl BasicProxy {
                         let ip = match addr {
                             Address::Ipv4(a) => Some(IpAddr::from(a)),
                             Address::Ipv6(a) => Some(IpAddr::from(a)),
-                            Address::Domain(d) => rv_net::resolve_protected(&d,self.protect.as_ref()).await.ok().and_then(|ips| super::dial::udp_ip(&ips,self.family)),
+                            Address::Domain(_) => None,
                         };
                         if let Some(ip) = ip { reply(SocketAddr::new(ip,port),data); }
                         crate::udp_touch(&mut last,idle.as_mut(),UDP_IDLE);
                     }
                 }
                 _ = control.read(&mut closed) => return Ok(()),
-                _ = &mut idle => return Ok(()),
+                _ = &mut idle => {
+                    if crate::udp_expired(last, idle.as_mut(), UDP_IDLE) {
+                        return Ok(());
+                    }
+                }
             }
         }
     }
@@ -297,11 +304,7 @@ fn udp_packet(dest: SocketAddr, data: &[u8]) -> Option<Vec<u8>> {
         return None;
     }
     let mut out = vec![0, 0, 0];
-    let addr = match dest.ip() {
-        IpAddr::V4(a) => Address::Ipv4(a.octets()),
-        IpAddr::V6(a) => Address::Ipv6(a.octets()),
-    };
-    put_addr(&mut out, &addr, dest.port());
+    put_addr(&mut out, &Address::from_ip(dest.ip()), dest.port());
     out.extend_from_slice(data);
     Some(out)
 }
@@ -465,4 +468,56 @@ mod tests {
             assert!(udp_decode(&p).is_none());
         }
     }
+}
+
+#[tokio::test]
+async fn review_socks_udp_continuous() {
+    let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let u = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let port = l.local_addr().unwrap().port();
+    let relay = u.local_addr().unwrap().port().to_be_bytes();
+    let json = format!(
+        r#"[{{"remarks":"s","outbounds":[{{"tag":"proxy","protocol":"socks","settings":{{"servers":[{{"address":"127.0.0.1","port":{port}}}]}}}}]}}]"#
+    );
+    let p = rv_config::parse_subscription(&json).unwrap().remove(0);
+    let proxy = crate::Proxy::build(&p, "proxy", None).unwrap();
+    let (tx, mut rx) = tokio::sync::mpsc::channel(10);
+    let dest = "192.0.2.1:123".parse::<SocketAddr>().unwrap();
+    let reply = |_: SocketAddr, _: &[u8]| {};
+    let client = proxy.udp_session((dest, vec![1]), &mut rx, &reply);
+    let mut count = 0;
+    let server = async {
+        let (mut s, _) = l.accept().await.unwrap();
+        let mut h = [0; 2];
+        s.read_exact(&mut h).await.unwrap();
+        s.read_exact(&mut vec![0; h[1] as usize]).await.unwrap();
+        s.write_all(&[5, 0]).await.unwrap();
+        let mut req = [0; 10];
+        s.read_exact(&mut req).await.unwrap();
+        assert_eq!(req[1], 3);
+        s.write_all(&[5, 0, 0, 1, 127, 0, 0, 1, relay[0], relay[1]]).await.unwrap();
+        let mut buf = [0; 64];
+        u.recv_from(&mut buf).await.unwrap();
+        tokio::time::pause();
+        let limit = std::time::Instant::now() + Duration::from_secs(5);
+        for _ in 0..610 {
+            tokio::time::advance(Duration::from_millis(100)).await;
+            tx.send((dest, vec![1])).await.unwrap();
+            loop {
+                assert!(std::time::Instant::now() < limit, "loopback stalled");
+                match u.try_recv_from(&mut buf) {
+                    Ok(_) => {
+                        count += 1;
+                        break;
+                    }
+                    Err(e) if e.kind() == io::ErrorKind::WouldBlock => tokio::task::yield_now().await,
+                    Err(e) => panic!("{e}"),
+                }
+            }
+        }
+        drop(s);
+    };
+    let early = tokio::select! { biased; r=client => {r.unwrap();true}, _=server => false };
+    eprintln!("loopback datagrams after first={count}, early={early}");
+    assert!(!early);
 }

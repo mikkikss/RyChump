@@ -285,6 +285,7 @@ object WhitelistBypass {
                         val json = runCatching {
                             JSONObject(
                                 Native.ping(
+                                    Native.PING_AUTO,
                                     service,
                                     pingBody,
                                     JSONArray(names).toString(),

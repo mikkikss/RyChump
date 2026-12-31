@@ -2,7 +2,7 @@ use crate::{DialOptions, Protect};
 use std::{
     io,
     net::{IpAddr, SocketAddr},
-    sync::{Arc, Mutex, RwLock},
+    sync::{Mutex, RwLock},
     time::{Duration, Instant},
 };
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -52,7 +52,7 @@ pub fn configure(name: &str) -> io::Result<()> {
     }
     changed |= std::mem::replace(&mut *MODE.write().unwrap(), mode) != mode;
     if changed {
-        forget();
+        crate::forget_lookups();
     }
     Ok(())
 }
@@ -80,7 +80,7 @@ pub fn parse_hop(s: &str) -> Option<Hop> {
     })
 }
 
-fn split_host_port(s: &str, default: u16) -> Option<(String, u16)> {
+pub fn split_host_port(s: &str, default: u16) -> Option<(String, u16)> {
     if s.is_empty() {
         return None;
     }
@@ -140,6 +140,8 @@ impl Bootstrap {
     }
 }
 
+const V6_WAIT: Duration = Duration::from_millis(500);
+const V4_WAIT: Duration = Duration::from_secs(2);
 pub const AUTO_WAIT: std::time::Duration = std::time::Duration::from_secs(3);
 
 pub async fn resolve(host: &str, protect: Option<&Protect>, mode: Bootstrap) -> io::Result<Vec<IpAddr>> {
@@ -165,27 +167,54 @@ pub async fn resolve(host: &str, protect: Option<&Protect>, mode: Bootstrap) -> 
     resolve_one(host, protect, mode).await
 }
 
+type Family = Option<io::Result<Vec<IpAddr>>>;
+
+async fn families(
+    a: impl Future<Output = io::Result<Vec<IpAddr>>>,
+    aaaa: impl Future<Output = io::Result<Vec<IpAddr>>>,
+) -> (Family, Family) {
+    tokio::pin!(a, aaaa);
+    let (mut v4, mut v6): (Family, Family) = (None, None);
+    let mut until = None;
+    while v4.is_none() || v6.is_none() {
+        let found =
+            |r: &io::Result<Vec<IpAddr>>, wait| r.as_ref().is_ok_and(|ips| !ips.is_empty()).then(|| tokio::time::Instant::now() + wait);
+        tokio::select! {
+            r = &mut a, if v4.is_none() => {
+                until = found(&r, V6_WAIT);
+                v4 = Some(r);
+            }
+            r = &mut aaaa, if v6.is_none() => {
+                until = found(&r, V4_WAIT);
+                v6 = Some(r);
+            }
+            _ = tokio::time::sleep_until(until.unwrap_or_else(tokio::time::Instant::now)), if until.is_some() => break,
+        }
+    }
+    (v4, v6)
+}
+
 async fn resolve_one(host: &str, protect: Option<&Protect>, mode: Bootstrap) -> io::Result<Vec<IpAddr>> {
-    let (a, aaaa) = tokio::join!(query(host, 1, protect, mode), query(host, 28, protect, mode));
+    let (a, aaaa) = families(query(host, 1, protect, mode), query(host, 28, protect, mode)).await;
     let mut ips = Vec::new();
-    if let Ok(a) = a.as_ref() {
+    if let Some(Ok(a)) = &a {
         ips.extend(a.iter().copied());
     }
-    if let Ok(a) = aaaa.as_ref() {
+    if let Some(Ok(a)) = &aaaa {
         ips.extend(a.iter().copied());
     }
     ips.retain(|ip| !crate::is_fake(ip));
     ips.dedup();
     if ips.is_empty() {
         return Err(a
-            .err()
-            .or_else(|| aaaa.err())
+            .and_then(Result::err)
+            .or_else(|| aaaa.and_then(Result::err))
             .unwrap_or_else(|| io::Error::new(io::ErrorKind::NotFound, "encrypted server DNS: no address")));
     }
     Ok(ips)
 }
 
-fn packet(host: &str, ty: u16) -> io::Result<(u16, Vec<u8>)> {
+pub(crate) fn packet(host: &str, ty: u16) -> io::Result<(u16, Vec<u8>)> {
     use ring::rand::SecureRandom;
     let mut id = [0; 2];
     ring::rand::SystemRandom::new().fill(&mut id).map_err(|_| io::Error::other("DNS RNG"))?;
@@ -222,20 +251,9 @@ async fn query(host: &str, ty: u16, protect: Option<&Protect>, mode: Bootstrap) 
 }
 
 async fn doh(tcp: tokio::net::TcpStream, name: &str, port: u16, path: &str, body: &[u8], id: u16) -> io::Result<Vec<IpAddr>> {
-    let cfg = Arc::new(rv_tls::ClientConfig {
-        server_name: name.into(),
-        alpn: vec![b"h2".to_vec(), b"http/1.1".to_vec()],
-        alpn_override: true,
-        fingerprint: rv_tls::Fingerprint::Chrome,
-        verify: rv_tls::Verify::WebPki,
-    });
+    let cfg = rv_tls::ClientConfig::chrome(name, &[b"h2", b"http/1.1"]);
     let mut tls = rv_tls::connect(tcp, cfg).await.map_err(io::Error::other)?;
-    let authority = match (port, name.contains(':')) {
-        (443, false) => name.to_string(),
-        (443, true) => format!("[{name}]"),
-        (_, false) => format!("{name}:{port}"),
-        (_, true) => format!("[{name}]:{port}"),
-    };
+    let authority = crate::authority(name, port, 443);
     if tls.alpn() == Some(b"h2") {
         let packet = h2_query(tls, &authority, path, body).await?;
         return crate::dns_answer(&packet, id).ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "bad DoH DNS response"));
@@ -272,7 +290,7 @@ async fn custom_hop(hop: &Hop, body: &[u8], id: u16, protect: Option<&Protect>, 
     async fn dial(host: &str, port: u16, opts: &DialOptions) -> io::Result<tokio::net::TcpStream> {
         let ips = match host.parse::<IpAddr>() {
             Ok(ip) => vec![ip],
-            Err(_) => tokio::net::lookup_host((host, 0)).await?.map(|a| a.ip()).collect(),
+            Err(_) => crate::system_lookup(host, opts.protect.as_ref()).await?,
         };
         crate::dial_tcp_resolved(ips, port, opts).await
     }
@@ -293,22 +311,9 @@ async fn custom_hop(hop: &Hop, body: &[u8], id: u16, protect: Option<&Protect>, 
         Hop::Https { host, port, path } => doh(dial(host, *port, opts).await?, host, *port, path, body, id).await,
         Hop::Tls { host, port } => {
             let tcp = dial(host, *port, opts).await?;
-            let cfg = Arc::new(rv_tls::ClientConfig {
-                server_name: host.clone(),
-                alpn: vec![b"dot".to_vec()],
-                alpn_override: true,
-                fingerprint: rv_tls::Fingerprint::Chrome,
-                verify: rv_tls::Verify::WebPki,
-            });
+            let cfg = rv_tls::ClientConfig::chrome(host, &[b"dot"]);
             let mut tls = rv_tls::connect(tcp, cfg).await.map_err(io::Error::other)?;
-            let mut frame = (body.len() as u16).to_be_bytes().to_vec();
-            frame.extend_from_slice(body);
-            tls.write_all(&frame).await?;
-            tls.flush().await?;
-            let mut len = [0u8; 2];
-            tls.read_exact(&mut len).await?;
-            let mut reply = vec![0u8; u16::from_be_bytes(len) as usize];
-            tls.read_exact(&mut reply).await?;
+            let reply = crate::dns_tcp(&mut tls, body).await?;
             crate::dns_answer(&reply, id).ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "bad DoT DNS response"))
         }
     }
@@ -320,15 +325,7 @@ async fn h2_query<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
     path: &str,
     body: &[u8],
 ) -> io::Result<Vec<u8>> {
-    let (send, conn) = h2::client::Builder::new()
-        .enable_push(false)
-        .initial_window_size(4 << 20)
-        .initial_connection_window_size((1 << 30) + 65535)
-        .max_frame_size(1 << 20)
-        .max_header_list_size(10 << 20)
-        .handshake::<_, bytes::Bytes>(tls)
-        .await
-        .map_err(io::Error::other)?;
+    let (send, conn) = rv_tls::go_http2().handshake::<_, bytes::Bytes>(tls).await.map_err(io::Error::other)?;
     let exchange = async {
         let mut send = send.ready().await.map_err(io::Error::other)?;
         let req = http::Request::builder()
@@ -430,6 +427,28 @@ mod proofs;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test(start_paused = true)]
+    async fn a_silent_ipv6_lookup_does_not_hold_the_ipv4_answer() {
+        let ip = |s: &str| Ok(vec![s.parse::<IpAddr>().unwrap()]);
+        let took = async |a: u64, aaaa: u64| {
+            let t0 = tokio::time::Instant::now();
+            let late = async |ms: u64, r: io::Result<Vec<IpAddr>>| {
+                tokio::time::sleep(Duration::from_millis(ms)).await;
+                r
+            };
+            let (v4, v6) = families(late(a, ip("192.0.2.1")), late(aaaa, ip("2001:db8::1"))).await;
+            (t0.elapsed().as_millis() / 10 * 10, v4.is_some(), v6.is_some())
+        };
+        assert_eq!(took(20, 60_000).await, (520, true, false));
+        assert_eq!(took(20, 100).await, (100, true, true));
+        assert_eq!(took(60_000, 20).await, (2_020, false, true));
+        let none = families(async { Ok(Vec::new()) }, async {
+            tokio::time::sleep(Duration::from_secs(3)).await;
+            ip("2001:db8::1")
+        });
+        assert!(none.await.1.is_some());
+    }
     #[test]
     fn doh_requires_complete_authenticated_message_framing() {
         let prefix = b"HTTP/1.1 200 OK\r\nContent-Type: application/dns-message\r\nContent-Length: 3\r\n\r\n";

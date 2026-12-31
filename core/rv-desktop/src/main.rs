@@ -1,6 +1,12 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
-use rv_desktop::{core, cover, fetch, logfile, store, tray, tun};
+use rv_core::{cover, geodat};
+use rv_desktop::{core, fetch, logfile, pair, qr, store, tray, tun, usage};
+
+#[cfg(any(target_os = "linux", windows))]
+use rv_desktop::netwatch;
+#[cfg(windows)]
+use rv_desktop::service;
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::sync::Mutex;
@@ -11,18 +17,19 @@ use serde_json::{Value, json};
 static OUT: Mutex<Option<Box<dyn Write + Send>>> = Mutex::new(None);
 
 pub fn emit(v: Value) {
+    let line = format!("{v}\n");
     let mut g = OUT.lock().unwrap_or_else(|e| e.into_inner());
-    match g.as_mut() {
-        Some(w) => {
-            let _ = writeln!(w, "{v}");
-            let _ = w.flush();
-        }
-        None => {
-            let mut out = std::io::stdout().lock();
-            let _ = writeln!(out, "{v}");
-            let _ = out.flush();
-        }
-    }
+    let _ = match g.as_mut() {
+        Some(w) => w.write_all(line.as_bytes()),
+        None => std::io::stdout().write_all(line.as_bytes()),
+    };
+}
+
+#[cfg(windows)]
+fn served() -> std::io::Result<Box<dyn BufRead>> {
+    let pipe = std::sync::Arc::new(rv_service::win::Pipe::inherited()?);
+    *OUT.lock().unwrap_or_else(|e| e.into_inner()) = Some(Box::new(pipe.end(None)?));
+    Ok(Box::new(BufReader::new(pipe.end(None)?)))
 }
 
 fn listen() -> std::io::Result<Box<dyn BufRead>> {
@@ -79,7 +86,45 @@ fn load_plugins() {
     }
 }
 
+const SETTLE: Duration = Duration::from_secs(3);
+
+fn finish(core: &tokio::sync::mpsc::UnboundedSender<core::Cmd>, hold: bool) {
+    let (done, settled) = std::sync::mpsc::channel();
+    let _ = core.send(if hold { core::Cmd::Leave } else { core::Cmd::Stop });
+    let _ = core.send(core::Cmd::Settle(done));
+    if settled.recv_timeout(SETTLE).unwrap_or(hold) {
+        tracing::warn!(target: "rv::core", "the app is gone without a word, the kill switch keeps blocking traffic");
+    } else {
+        tun::down();
+    }
+    #[cfg(windows)]
+    tun::close();
+}
+
+#[cfg(unix)]
+fn finish_on_signal(core: tokio::sync::mpsc::UnboundedSender<core::Cmd>) {
+    use tokio::signal::unix::{SignalKind, signal};
+    std::thread::spawn(move || {
+        let Ok(rt) = tokio::runtime::Builder::new_current_thread().enable_io().build() else { return };
+        let caught = rt.block_on(async {
+            let mut term = signal(SignalKind::terminate())?;
+            let mut int = signal(SignalKind::interrupt())?;
+            let mut hup = signal(SignalKind::hangup())?;
+            tokio::select! { _ = term.recv() => {}, _ = int.recv() => {}, _ = hup.recv() => {} }
+            std::io::Result::Ok(())
+        });
+        if caught.is_ok() {
+            finish(&core, false);
+            std::process::exit(0);
+        }
+    });
+}
+
 fn main() {
+    #[cfg(windows)]
+    if let Some(code) = service::command() {
+        std::process::exit(code);
+    }
     rv_desktop::set_emit(emit);
     rv_core::lang::set_english(std::env::var("RYNET_LANG").is_ok_and(|v| v == "en"));
     if std::env::args().any(|a| a == "--tray") {
@@ -90,21 +135,33 @@ fn main() {
     if listening && std::fs::read_to_string(store::config_dir().join("core.lang")).is_ok_and(|v| v.trim() == "en") {
         rv_core::lang::set_english(true);
     }
+    #[cfg(windows)]
+    let elevated = listening || service::served();
+    #[cfg(not(windows))]
+    let elevated = listening;
+    #[cfg(unix)]
+    rv_desktop::raise_open_files();
     let filter = || {
-        tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| {
-            let debug = listening && store::config_dir().join("core.debug").exists();
-            (if debug { "info,rv=debug" } else { "info" }).into()
-        })
+        tracing_subscriber::EnvFilter::try_from_default_env()
+            .unwrap_or_else(|_| {
+                let debug = listening && store::config_dir().join("core.debug").exists();
+                (if debug { "info,rv=debug" } else { "info" }).into()
+            })
+            .add_directive("quinn_udp=error".parse().expect("directive"))
     };
-    if listening {
+    if elevated {
         let path = store::config_dir().join("core.log");
         let log = std::fs::OpenOptions::new().create(true).append(true).open(&path);
         match log {
-            Ok(f) => tracing_subscriber::fmt()
-                .with_writer(Mutex::new(logfile::LogFile::new(f, path)))
-                .with_ansi(false)
-                .with_env_filter(filter())
-                .init(),
+            Ok(f) => {
+                #[cfg(windows)]
+                rv_service::win::errors_to(&f);
+                tracing_subscriber::fmt()
+                    .with_writer(Mutex::new(logfile::LogFile::new(f, path)))
+                    .with_ansi(false)
+                    .with_env_filter(filter())
+                    .init()
+            }
             Err(_) => tracing_subscriber::fmt().with_writer(std::io::sink).with_env_filter(filter()).init(),
         }
     } else if let Some(log) = logfile::LogFile::stderr() {
@@ -113,27 +170,26 @@ fn main() {
         tracing_subscriber::fmt().with_writer(std::io::stderr).with_ansi(false).with_env_filter(filter()).init();
     }
     #[cfg(windows)]
-    if listening {
-        tun::single_instance();
+    if elevated {
+        unsafe { windows_sys::Win32::System::Threading::SetProcessShutdownParameters(0x100, 0) };
+        tun::single_instance(if listening { r"Global\ryNetCore" } else { r"Local\ryNetCore" });
     }
-    let input: Box<dyn BufRead> = if listening {
-        match listen() {
-            Ok(i) => i,
-            Err(e) => {
-                tracing::error!("listen: {e}");
-                return;
-            }
+    let input = if listening { Some(listen()) } else { None };
+    #[cfg(windows)]
+    let input = input.or_else(|| service::served().then(served));
+    let input = match input.unwrap_or_else(|| Ok(Box::new(BufReader::new(std::io::stdin())))) {
+        Ok(i) => i,
+        Err(e) => {
+            tracing::error!("listen: {e}");
+            return;
         }
-    } else {
-        Box::new(BufReader::new(std::io::stdin()))
     };
-    let core = core::spawn();
-    load_plugins();
-    fetch::ensure_geo();
-    #[cfg(unix)]
     let blocked = match tun::leftover() {
         Some(true) => {
             tracing::warn!(target: "rv::core", "a kill switch left by a stopped core still blocks traffic");
+            if let Err(e) = tun::block() {
+                tracing::error!(target: "rv::core", "kill switch: {e}");
+            }
             true
         }
         Some(false) => {
@@ -141,16 +197,38 @@ fn main() {
             tun::down();
             false
         }
-        None => false,
+        None => {
+            #[cfg(windows)]
+            tun::down();
+            false
+        }
     };
     #[cfg(windows)]
-    let blocked = {
-        tun::down();
-        false
-    };
+    {
+        if elevated {
+            tun::prepare();
+        }
+        if listening {
+            tun::drop_tasks(&[tun::RESTORE_TASK]);
+        }
+    }
+    let core = core::spawn(blocked);
+    #[cfg(unix)]
+    finish_on_signal(core.clone());
+    load_plugins();
+    fetch::ensure_geo();
     emit(
-        json!({ "ev": "ready", "version": env!("CARGO_PKG_VERSION"), "tunCapable": tun::capable(), "elevated": listening, "blocked": blocked }),
+        json!({ "ev": "ready", "version": env!("CARGO_PKG_VERSION"), "tunCapable": tun::capable(), "elevated": elevated, "blocked": blocked }),
     );
+    #[cfg(any(target_os = "linux", windows))]
+    netwatch::start({
+        let core = core.clone();
+        Box::new(move |online| {
+            let _ = core.send(core::Cmd::Network(online));
+            emit(json!({ "ev": "network", "online": online }));
+        })
+    });
+    let (mut hold, mut guarded) = (true, blocked);
     for line in input.lines() {
         let Ok(line) = line else { break };
         let Ok(v) = serde_json::from_str::<Value>(&line) else { continue };
@@ -161,6 +239,7 @@ fn main() {
         match s("cmd").as_str() {
             "start" => {
                 load_plugins();
+                guarded = b("tun") && b("killSwitch");
                 let _ = core.send(core::Cmd::Start {
                     text: s("text"),
                     profile: s("profile"),
@@ -169,16 +248,16 @@ fn main() {
                     port: u16::try_from(n("port", 10808)).unwrap_or(10808),
                     kill_switch: b("killSwitch"),
                     mtu: (n("mtu", 9000) as usize).clamp(1280, 65535),
+                    keep: b("keep"),
+                    keep_flows: b("keepFlows"),
                 });
             }
             "stop" => {
+                guarded = false;
                 let _ = core.send(core::Cmd::Stop);
             }
-            "block" => {
-                let _ = core.send(core::Cmd::Block);
-            }
             "network" => {
-                let _ = core.send(core::Cmd::Network);
+                let _ = core.send(core::Cmd::Network(true));
             }
             "stats" => {
                 let _ = core.send(core::Cmd::Stats(v.get("on").and_then(Value::as_bool).unwrap_or(true)));
@@ -190,6 +269,7 @@ fn main() {
                     .map(|a| a.iter().filter_map(|n| n.as_str().map(str::to_string)).collect())
                     .unwrap_or_default();
                 let _ = core.send(core::Cmd::Ping {
+                    ticket: core::PING_CANCEL.ticket(),
                     generation: n("generation", 0),
                     text: s("text"),
                     names,
@@ -217,7 +297,7 @@ fn main() {
             }
             "speed" => core::speedtest(s("text"), s("profile"), v.get("options").cloned().unwrap_or_else(|| json!({}))),
             "speedCancel" => core::SPEED_CANCEL.store(true, std::sync::atomic::Ordering::Relaxed),
-            "pingCancel" => core::PING_CANCEL.store(true, std::sync::atomic::Ordering::Relaxed),
+            "pingCancel" => core::PING_CANCEL.cancel(),
             "probe" => {
                 let _ = core.send(core::Cmd::Probe {
                     text: s("text"),
@@ -225,6 +305,26 @@ fn main() {
                     options: v.get("options").cloned().unwrap_or_else(|| json!({})),
                     req,
                 });
+            }
+            "services" => {
+                let _ = core.send(core::Cmd::Services {
+                    text: s("text"),
+                    profile: s("profile"),
+                    options: v.get("options").cloned().unwrap_or_else(|| json!({})),
+                    req,
+                });
+            }
+            "qr" => {
+                let (w, h, gray) = (n("w", 0) as usize, n("h", 0) as usize, s("gray"));
+                std::thread::spawn(move || emit(json!({ "ev": "qr", "req": req, "text": qr::read(w, h, &gray) })));
+            }
+            "pairStart" => emit(match pair::start(&s("host")) {
+                Ok(url) => json!({ "ev": "pair", "req": req, "url": url }),
+                Err(e) => json!({ "ev": "pair", "req": req, "error": e }),
+            }),
+            "pairStop" => pair::stop(),
+            "pairSend" => {
+                std::thread::spawn(move || emit(json!({ "ev": "pairSent", "req": req, "error": pair::send(&v).err() })));
             }
             "direct" => {
                 let _ = core.send(core::Cmd::Direct { url: s("url"), timeout_ms: n("timeoutMs", 5000), req });
@@ -241,12 +341,14 @@ fn main() {
                     hwid: (v.get("sendHwid").and_then(Value::as_bool) != Some(false))
                         .then(|| Some(s("hwid")).filter(|h| !h.trim().is_empty()).unwrap_or_else(store::hwid)),
                     happ_retry: v.get("happRetry").and_then(Value::as_bool).unwrap_or(true),
+                    plugin: Some(s("plugin")).filter(|p| !p.is_empty()),
                 };
                 std::thread::spawn(move || {
                     let mut retry_after = None;
                     emit(match fetch::download_metadata(&url, sub.as_deref(), &client, &mut retry_after) {
                         Ok((sub, body)) => json!({ "ev": "fetched", "req": req, "sub": sub, "body": body }),
                         Err(e) => {
+                            tracing::warn!("subscription: {e}");
                             json!({ "ev": "fetched", "req": req, "needHwid": e == fetch::need_hwid(), "error": e, "retryAfter": retry_after })
                         }
                     })
@@ -266,6 +368,7 @@ fn main() {
                 Ok(d) => json!({ "ev": "details", "req": req, "details": d }),
                 Err(e) => json!({ "ev": "details", "req": req, "error": e }),
             }),
+            "traffic" => emit(json!({ "ev": "traffic", "req": req, "rows": rv_core::traffic::snapshot() })),
             "smartRules" => emit(json!({ "ev": "smartRules", "req": req, "rules": rv_core::engine::smart_rules_json() })),
             "importRules" => emit(match rv_core::happ::import_rules(&s("text")) {
                 Ok((rules, skipped)) => json!({ "ev": "importRules", "req": req, "rules": rules, "skipped": skipped }),
@@ -274,12 +377,25 @@ fn main() {
             "cover" => {
                 std::thread::spawn(move || emit(json!({ "ev": "cover", "req": req, "found": cover::find(&store::geo_dir(), &v) })));
             }
-            "geoCounts" => {
+            "geodat" => {
+                let op = s("op");
                 std::thread::spawn(move || {
-                    emit(
-                        json!({ "ev": "geoCounts", "req": req, "counts": cover::counts(&store::geo_dir(), v.get("items").unwrap_or(&Value::Null)) }),
-                    )
+                    let r = match op.as_str() {
+                        "fetch" => fetch::source(&v["arg"], true),
+                        "smart" => Ok(fetch::smart_lists(&v["arg"])),
+                        op => geodat::call(&store::geo_dir(), op, &v["arg"]),
+                    };
+                    emit(match r {
+                        Ok(result) => json!({ "ev": "geodat", "req": req, "result": result }),
+                        Err(e) => json!({ "ev": "geodat", "req": req, "error": e }),
+                    });
                 });
+            }
+            "health" => {
+                let mut r = usage::report();
+                r["ev"] = json!("health");
+                r["req"] = req;
+                emit(r);
             }
             "caps" => emit(json!({ "ev": "caps", "req": req, "tun": tun::capable(), "hwid": store::hwid() })),
             "plugins" => {
@@ -287,7 +403,7 @@ fn main() {
                 let op = s("op");
                 let data = v.get("data").and_then(Value::as_str).map(|d| base64::engine::general_purpose::STANDARD.decode(d));
                 let r = match data {
-                    Some(Err(_)) => Err("bad plugin file".to_string()),
+                    Some(Err(_)) => Err(rv_core::lang::t("Файл плагина не читается", "Couldn't read the plugin file").to_string()),
                     Some(Ok(b)) => rv_core::plugin::call(&op, v.get("arg").unwrap_or(&Value::Null), Some(&b)),
                     None => rv_core::plugin::call(&op, v.get("arg").unwrap_or(&Value::Null), None),
                 };
@@ -296,18 +412,28 @@ fn main() {
                     Err(e) => json!({ "ev": "plugins", "req": req, "op": op, "error": e }),
                 });
             }
+            "bye" => {
+                hold = false;
+                break;
+            }
+            #[cfg(windows)]
+            "service" if listening => {
+                let e = service::adopt().err().map(|e| e.to_string());
+                emit(json!({ "ev": "service", "error": e }));
+                if e.is_none() {
+                    hold = false;
+                    break;
+                }
+            }
             #[cfg(windows)]
             "titlebar" => titlebar(n("hwnd", 0), b("dark"), v.get("caption").and_then(Value::as_u64)),
             "geo" => {
-                let t = s("text");
-                std::thread::spawn(move || fetch::update_geo(&t));
+                std::thread::spawn(move || fetch::update_rules(&v));
             }
             _ => {}
         }
     }
-    let _ = core.send(core::Cmd::Stop);
-    std::thread::sleep(std::time::Duration::from_millis(300));
-    tun::down();
+    finish(&core, hold && guarded);
 }
 
 #[cfg(windows)]

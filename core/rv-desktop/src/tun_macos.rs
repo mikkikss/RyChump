@@ -10,9 +10,9 @@ pub const V6: (Ipv6Addr, Ipv6Addr) =
 
 fn unsupported() -> String {
     if rv_core::lang::english() {
-        "TUN mode isn't available on macOS yet: use proxy mode".into()
+        "“All traffic” mode isn't available on macOS yet: use proxy mode".into()
     } else {
-        "Режим TUN на macOS пока недоступен: включите режим прокси".into()
+        "Режим «Весь трафик» на macOS пока недоступен: включите режим прокси".into()
     }
 }
 
@@ -70,7 +70,7 @@ pub async fn config(
 
 pub fn capture(_nets: &[(IpAddr, u8)]) {}
 
-pub fn direct(_nets: &[(IpAddr, u8)]) {}
+pub fn direct(_nets: &[(IpAddr, u8)], _keep_flows: bool) {}
 
 pub fn block() -> Result<(), String> {
     Err(unsupported())
@@ -81,17 +81,3 @@ pub fn leftover() -> Option<bool> {
 }
 
 pub fn down() {}
-
-pub struct FdGuard(Option<std::os::fd::OwnedFd>);
-
-impl FdGuard {
-    pub fn new(fd: RawFd) -> Self {
-        Self(Some(unsafe { std::os::fd::FromRawFd::from_raw_fd(fd) }))
-    }
-
-    pub fn release(mut self) {
-        if let Some(fd) = self.0.take() {
-            let _ = std::os::fd::IntoRawFd::into_raw_fd(fd);
-        }
-    }
-}

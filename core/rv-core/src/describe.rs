@@ -2,6 +2,7 @@ use rv_config::{Network, Outbound, OutboundKind, Profile, Security, UdpMask};
 use serde_json::{Value, json};
 
 use crate::Proxy;
+use crate::lang::t;
 
 pub fn is_placeholder(p: &Profile) -> bool {
     let Some(ob) = p.main_outbound() else {
@@ -55,8 +56,13 @@ pub fn outbound_kind(ob: &Outbound) -> String {
     match &ob.kind {
         OutboundKind::Hysteria2(_) => {
             parts.push("Hysteria 2");
-            if ob.stream.finalmask.udp.iter().any(|m| matches!(m, UdpMask::Salamander { .. })) {
-                parts.push("salamander");
+            for m in &ob.stream.finalmask.udp {
+                match m {
+                    UdpMask::Salamander { .. } if !parts.contains(&"salamander") => parts.push("salamander"),
+                    UdpMask::Xicmp { .. } if !parts.contains(&"xicmp") => parts.push("xicmp"),
+                    UdpMask::Custom(_) if !parts.contains(&"custom") => parts.push("custom"),
+                    _ => {}
+                }
             }
             return parts.join(" · ");
         }
@@ -187,7 +193,7 @@ fn fp(o: &Outbound) -> Option<&str> {
 }
 
 fn server(o: &Outbound) -> Option<String> {
-    o.kind.server().map(|(h, port)| if h.contains(':') { format!("[{h}]:{port}") } else { format!("{h}:{port}") })
+    o.kind.server().map(|(h, port)| format!("{}:{port}", rv_net::host_part(h)))
 }
 
 fn members(p: &Profile) -> Value {
@@ -216,7 +222,6 @@ fn members(p: &Profile) -> Value {
 }
 
 pub fn details(text: &str, remarks: &str) -> Result<Value, String> {
-    use crate::lang::t;
     let values = rv_config::subscription_values(text).map_err(|e| e.to_string())?;
     let profiles = rv_config::parse_subscription(text).map_err(|e| e.to_string())?;
     let (i, p, tag) = profiles
@@ -247,10 +252,6 @@ pub fn details(text: &str, remarks: &str) -> Result<Value, String> {
             groups.push(json!({ "title": title, "rows": rows }));
         }
     };
-    let id = |b: &[u8; 16]| {
-        let h: String = b.iter().map(|x| format!("{x:02x}")).collect();
-        format!("{}-{}-{}-{}-{}", &h[..8], &h[8..12], &h[12..16], &h[16..20], &h[20..])
-    };
 
     let mut conn = Vec::new();
     let proto = match &ob.kind {
@@ -271,7 +272,7 @@ pub fn details(text: &str, remarks: &str) -> Result<Value, String> {
     }
     match &ob.kind {
         OutboundKind::Vless(v) => {
-            conn.push(secret("UUID", id(&v.id)));
+            conn.push(secret("UUID", crate::link::uuid(&v.id)));
             let flow = match v.flow {
                 rv_config::Flow::None => None,
                 rv_config::Flow::Vision => Some("xtls-rprx-vision"),
@@ -280,13 +281,10 @@ pub fn details(text: &str, remarks: &str) -> Result<Value, String> {
             if let Some(f) = flow {
                 conn.push(mono("Flow", f.into()));
             }
-            conn.push(mono(
-                t("Шифрование", "Encryption"),
-                v.encryption.as_ref().map_or("none".into(), |e| e.raw.chars().take(28).collect::<String>() + "…"),
-            ));
+            conn.push(mono(t("Шифрование", "Encryption"), v.encryption.as_ref().map_or("none".into(), |e| cut(&e.raw, 28))));
         }
         OutboundKind::Vmess(v) => {
-            conn.push(secret("UUID", id(&v.id)));
+            conn.push(secret("UUID", crate::link::uuid(&v.id)));
             conn.push(mono(t("Шифрование", "Encryption"), v.security.clone()));
         }
         OutboundKind::Socks(rv_config::Socks { server, .. }) | OutboundKind::Http(rv_config::HttpProxy { server }) => {
@@ -310,20 +308,21 @@ pub fn details(text: &str, remarks: &str) -> Result<Value, String> {
             conn.push(secret(t("Пароль", "Password"), v.password.clone()));
         }
         OutboundKind::Hysteria2(v) => conn.push(secret(t("Пароль", "Password"), v.auth.clone())),
-        OutboundKind::Unsupported { reason, .. } => conn.push(row(t("Почему не работает", "Why it doesn't work"), reason.clone())),
+        OutboundKind::Unsupported { reason, .. } => conn
+            .push(row(t("Почему не работает", "Why it doesn't work"), crate::explain::explain(&crate::Error::Unsupported(reason.clone())))),
         _ => {}
     }
     push(t("Соединение", "Connection").into(), conn);
 
+    let mut r = Vec::new();
+    if let Some(s) = sni(ob) {
+        r.push(row("SNI", s.into()));
+    }
+    if let Some(s) = fp(ob) {
+        r.push(row(t("Отпечаток", "Fingerprint"), s.into()));
+    }
     match &ob.stream.security {
         Security::Tls(s) => {
-            let mut r = Vec::new();
-            if !s.server_name.is_empty() {
-                r.push(row("SNI", s.server_name.clone()));
-            }
-            if !s.fingerprint.is_empty() {
-                r.push(row(t("Отпечаток", "Fingerprint"), s.fingerprint.clone()));
-            }
             if !s.alpn.is_empty() {
                 r.push(mono("ALPN", s.alpn.join(", ")));
             }
@@ -340,16 +339,8 @@ pub fn details(text: &str, remarks: &str) -> Result<Value, String> {
         }
         Security::Reality(s) => {
             use base64::Engine;
-            let mut r = Vec::new();
-            if !s.server_name.is_empty() {
-                r.push(row("SNI", s.server_name.clone()));
-            }
-            if !s.fingerprint.is_empty() {
-                r.push(row(t("Отпечаток", "Fingerprint"), s.fingerprint.clone()));
-            }
             r.push(secret(t("Публичный ключ", "Public key"), base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(s.public_key)));
-            let sid: String = s.short_id.iter().map(|x| format!("{x:02x}")).collect::<String>();
-            r.push(mono("Short ID", sid.trim_end_matches("00").to_string()));
+            r.push(mono("Short ID", crate::hex(&s.short_id).trim_end_matches("00").to_string()));
             if !s.spider_x.is_empty() {
                 r.push(mono("SpiderX", s.spider_x.clone()));
             }
@@ -376,7 +367,7 @@ pub fn details(text: &str, remarks: &str) -> Result<Value, String> {
                 tr.push(mono("User-Agent", g.user_agent.clone()));
             }
             if g.idle_timeout > 0 {
-                tr.push(row(t("Простой", "Idle timeout"), format!("{} с", g.idle_timeout)));
+                tr.push(row(t("Простой", "Idle timeout"), seconds(g.idle_timeout)));
             }
         }
         Network::Ws(w) => {
@@ -388,10 +379,10 @@ pub fn details(text: &str, remarks: &str) -> Result<Value, String> {
                 tr.push(mono(k, v.clone()));
             }
             if w.early_data > 0 {
-                tr.push(row("Early data", w.early_data.to_string()));
+                tr.push(row("Early data", format!("{} {}", w.early_data, t("Б", "B"))));
             }
             if w.heartbeat_period > 0 {
-                tr.push(row("Heartbeat", format!("{} с", w.heartbeat_period)));
+                tr.push(row("Heartbeat", seconds(w.heartbeat_period)));
             }
         }
         Network::HttpUpgrade(w) => {
@@ -417,7 +408,7 @@ pub fn details(text: &str, remarks: &str) -> Result<Value, String> {
         }
         Network::Hysteria(h) => {
             if h.udp_idle_timeout > 0 {
-                tr.push(row(t("Простой UDP", "UDP idle"), format!("{} с", h.udp_idle_timeout)));
+                tr.push(row(t("Простой UDP", "UDP idle"), seconds(h.udp_idle_timeout)));
             }
         }
         Network::TcpHttpHeader => tr.push(row(t("Маскировка", "Disguise"), "HTTP".into())),
@@ -426,6 +417,15 @@ pub fn details(text: &str, remarks: &str) -> Result<Value, String> {
     for m in &ob.stream.finalmask.udp {
         match m {
             UdpMask::Salamander { password, .. } => tr.push(secret("Salamander", password.clone())),
+            UdpMask::Custom(_) => tr.push(row(t("Маска UDP", "UDP mask"), t("свой заголовок", "custom header").into())),
+            UdpMask::Xicmp { dgram, ips } => {
+                let mut desc = if *dgram { "xicmp (dgram)".to_string() } else { "xicmp".to_string() };
+                if !ips.is_empty() {
+                    desc.push_str(" · ");
+                    desc.push_str(&ips.iter().map(ToString::to_string).collect::<Vec<_>>().join(", "));
+                }
+                tr.push(row(t("Маска UDP", "UDP mask"), desc));
+            }
             UdpMask::Other(n) => tr.push(row(t("Маска UDP", "UDP mask"), n.clone())),
         }
     }
@@ -433,10 +433,14 @@ pub fn details(text: &str, remarks: &str) -> Result<Value, String> {
         match m {
             rv_config::TcpMask::Fragment(f) => {
                 let r = |v: &[(u64, u64)]| {
-                    v.iter().map(|(a, b)| if a == b { a.to_string() } else { format!("{a}-{b}") }).collect::<Vec<_>>().join(", ")
+                    v.iter().map(|(a, b)| if a == b { a.to_string() } else { format!("{a}–{b}") }).collect::<Vec<_>>().join(", ")
                 };
-                tr.push(row(t("Фрагментация", "Fragmentation"), format!("{} · {} {}", r(&f.lengths), r(&f.delays), t("мс", "ms"))));
+                tr.push(row(
+                    t("Фрагментация", "Fragmentation"),
+                    format!("{} {} · {} {}", r(&f.lengths), t("байт", "bytes"), r(&f.delays), t("мс", "ms")),
+                ));
             }
+            rv_config::TcpMask::Custom(_) => tr.push(row(t("Маска TCP", "TCP mask"), t("свой заголовок", "custom header").into())),
             rv_config::TcpMask::Other(n) => tr.push(row(t("Маска TCP", "TCP mask"), n.clone())),
         }
     }
@@ -445,10 +449,13 @@ pub fn details(text: &str, remarks: &str) -> Result<Value, String> {
             tr.push(row(t("Управление потоком", "Congestion"), q.congestion.clone()));
         }
         if q.brutal_up > 0 || q.brutal_down > 0 {
-            tr.push(row("Brutal", format!("↑ {} · ↓ {}", q.brutal_up, q.brutal_down)));
+            tr.push(row("Brutal", format!("↑ {} · ↓ {}", mbps(q.brutal_up), mbps(q.brutal_down))));
         }
         if !q.udp_hop_ports.is_empty() {
-            tr.push(row(t("Прыжки портов", "Port hopping"), format!("{} {}", q.udp_hop_ports.len(), t("портов", "ports"))));
+            tr.push(row(t("Прыжки портов", "Port hopping"), {
+                let n = q.udp_hop_ports.len();
+                format!("{n} {}", crate::lang::forms(n, "порт", "порта", "портов", "port", "ports"))
+            }));
         }
     }
     let title = match net_label(net) {
@@ -459,7 +466,7 @@ pub fn details(text: &str, remarks: &str) -> Result<Value, String> {
 
     let mut more = Vec::new();
     if let Some(m) = raw.as_ref().and_then(|o| o.get("mux")).and_then(|m| m.get("enabled")).and_then(Value::as_bool) {
-        more.push(row("Mux", if m { t("включён", "on") } else { t("выключен", "off") }.into()));
+        more.push(row("Mux", if m { t("вкл", "on") } else { t("выкл", "off") }.into()));
     }
     let so = &ob.stream.sockopt;
     if let Some(d) = &so.dialer_proxy {
@@ -476,13 +483,13 @@ pub fn details(text: &str, remarks: &str) -> Result<Value, String> {
         more.push(row(t("Адреса", "Addresses"), f.into()));
     }
     if let Some(c) = &so.tcp_congestion {
-        more.push(row("TCP congestion", c.clone()));
+        more.push(row(t("Управление перегрузкой TCP", "TCP congestion control"), c.clone()));
     }
     if let Some((a, b)) = so.tcp_keepalive {
-        more.push(row("Keep-alive", format!("{a} / {b} с")));
+        more.push(row("Keep-alive", format!("{a} / {}", seconds(b))));
     }
     if so.happy_eyeballs.is_some() {
-        more.push(row("Happy Eyeballs", t("включено", "on").into()));
+        more.push(row("Happy Eyeballs", t("вкл", "on").into()));
     }
     if ob.reject_udp443 {
         more.push(row("QUIC", t("заблокирован", "blocked").into()));
@@ -505,33 +512,34 @@ pub fn details(text: &str, remarks: &str) -> Result<Value, String> {
     }))
 }
 
-pub fn routing(text: &str, profile: &str, options: &Value) -> Result<Value, String> {
-    let profiles = rv_config::parse_subscription(text).map_err(|e| e.to_string())?;
-    let mut p = rv_config::find_profile(&profiles, profile).ok_or_else(|| "no such profile".to_string())?;
-    crate::tune::Tune::from_json(options)?.apply(&mut p)?;
-    let string = |key: &str| options.get(key).and_then(Value::as_str).unwrap_or("");
-    let opts = crate::engine::Options {
-        routing: crate::engine::RoutingMode::from_name(string("routingMode")).unwrap_or_default(),
-        user_rules: string("userRules").to_string(),
-        sub_routing: options.get("subRouting").filter(|v| v.is_object()).cloned(),
-        dns: options
-            .get("dns")
-            .and_then(Value::as_array)
-            .map(|a| a.iter().filter_map(Value::as_str).map(str::to_owned).collect())
-            .unwrap_or_default(),
-        ipv4_only: options.get("ipv4Only").and_then(Value::as_bool).unwrap_or(false),
-        ..Default::default()
-    };
-    let geo = if string("geoDir").is_empty() {
-        rv_rules::GeoData::default()
-    } else {
-        crate::geo::load_dir(std::path::Path::new(string("geoDir")))
-    };
-    crate::engine::Engine::inspect(&p, &geo, &opts).map_err(|e| e.to_string())
+fn cut(s: &str, max: usize) -> String {
+    if s.chars().count() > max { s.chars().take(max).collect::<String>() + "…" } else { s.to_string() }
+}
+
+fn seconds(n: impl std::fmt::Display) -> String {
+    format!("{n} {}", t("с", "s"))
+}
+
+fn mbps(bytes: u64) -> String {
+    if bytes == 0 {
+        return "—".into();
+    }
+    let v = bytes as f64 * 8.0 / (1024.0 * 1024.0);
+    let v = if v < 10.0 { format!("{:.1}", v).trim_end_matches(".0").to_string() } else { format!("{v:.0}") };
+    format!("{v} {}", t("Мбит/с", "Mbps"))
 }
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn units_are_readable() {
+        assert_eq!(super::cut("none", 28), "none");
+        assert_eq!(super::cut(&"x".repeat(29), 28), "x".repeat(28) + "…");
+        assert_eq!(super::mbps(100 * 1024 * 1024 / 8), "100 Мбит/с");
+        assert_eq!(super::mbps(5 * 1024 * 1024 / 16), "2.5 Мбит/с");
+        assert_eq!(super::seconds(30), "30 с");
+    }
+
     #[test]
     fn details_group_everything_about_the_server() {
         let l = "vless://9205c503-358f-4d8d-a081-20c98eddf64a@fi.example.net:443?encryption=none&flow=xtls-rprx-vision&type=grpc&serviceName=grpc&mode=multi\
@@ -550,5 +558,40 @@ mod tests {
         assert!(rows("REALITY").as_array().unwrap().iter().any(|r| r["secret"] == true));
         assert!(d["json"].as_str().unwrap().contains("\"serviceName\""));
         assert!(super::details(l, "Nope").is_err());
+    }
+
+    #[test]
+    fn hysteria2_xicmp_is_supported_and_labeled() {
+        let single = "hysteria2://auth@ee.example:443?sni=ee.example&fm=%7B%22udp%22%3A%5B%7B%22type%22%3A%22xicmp%22%7D%5D%7D#EE";
+        let arr = super::describe(single).unwrap();
+        assert_eq!(arr[0]["supported"], true, "{arr}");
+        assert_eq!(arr[0]["kind"], "Hysteria 2 · xicmp");
+
+        let stacked = serde_json::json!({
+            "remarks": "EE-Stack",
+            "outbounds": [{
+                "tag": "proxy",
+                "protocol": "hysteria",
+                "settings": { "address": "1.2.3.4", "port": 443, "version": 2 },
+                "streamSettings": {
+                    "network": "hysteria",
+                    "hysteriaSettings": { "version": 2, "auth": "secret" },
+                    "security": "tls",
+                    "tlsSettings": { "serverName": "ee.example" },
+                    "finalmask": {
+                        "udp": [
+                            { "type": "salamander", "settings": { "password": "pw" } },
+                            { "type": "xicmp", "settings": { "dgram": true, "ips": ["1.2.3.4"] } }
+                        ]
+                    }
+                }
+            }]
+        })
+        .to_string();
+        let arr2 = super::describe(&stacked).unwrap();
+        assert_eq!(arr2[0]["supported"], true, "{arr2}");
+        assert_eq!(arr2[0]["kind"], "Hysteria 2 · salamander · xicmp");
+        let details = super::details(&stacked, "EE-Stack").unwrap();
+        assert!(details["groups"].to_string().contains("xicmp (dgram)"));
     }
 }

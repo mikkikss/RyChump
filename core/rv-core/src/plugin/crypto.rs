@@ -25,23 +25,27 @@ pub(super) fn digest(alg: u32, data: &[u8], out: &mut [u8]) -> R {
     }
 }
 
-fn hmac_blake2s(key: &[u8], data: &[&[u8]]) -> [u8; 32] {
+fn hmac<D: Digest>(key: &[u8], data: &[&[u8]]) -> blake2::digest::Output<D> {
     let mut k = [0u8; 64];
     if key.len() > 64 {
-        k[..32].copy_from_slice(&blake2::Blake2s256::digest(key));
+        let h = D::digest(key);
+        k[..h.len()].copy_from_slice(&h);
     } else {
         k[..key.len()].copy_from_slice(key);
     }
-    let mut inner = blake2::Blake2s256::new();
+    let mut inner = D::new();
     inner.update(k.map(|b| b ^ 0x36));
     for d in data {
         inner.update(d);
     }
-    let ih = inner.finalize();
-    let mut outer = blake2::Blake2s256::new();
+    let mut outer = D::new();
     outer.update(k.map(|b| b ^ 0x5c));
-    outer.update(ih);
-    outer.finalize().into()
+    outer.update(inner.finalize());
+    outer.finalize()
+}
+
+fn hmac_blake2s(key: &[u8], data: &[&[u8]]) -> [u8; 32] {
+    hmac::<blake2::Blake2s256>(key, data).into()
 }
 
 pub(super) fn mac(alg: u32, key: &[u8], data: &[u8], out: &mut [u8]) -> R {
@@ -52,21 +56,7 @@ pub(super) fn mac(alg: u32, key: &[u8], data: &[u8], out: &mut [u8]) -> R {
         mac::HMAC_SHA256 => put(out, ring(h::HMAC_SHA256).as_ref()),
         mac::HMAC_SHA384 => put(out, ring(h::HMAC_SHA384).as_ref()),
         mac::HMAC_SHA512 => put(out, ring(h::HMAC_SHA512).as_ref()),
-        mac::HMAC_MD5 => {
-            let mut k = [0u8; 64];
-            if key.len() > 64 {
-                k[..16].copy_from_slice(&md5::Md5::digest(key));
-            } else {
-                k[..key.len()].copy_from_slice(key);
-            }
-            let mut inner = md5::Md5::new();
-            inner.update(k.map(|b| b ^ 0x36));
-            inner.update(data);
-            let mut outer = md5::Md5::new();
-            outer.update(k.map(|b| b ^ 0x5c));
-            outer.update(inner.finalize());
-            put(out, &outer.finalize())
-        }
+        mac::HMAC_MD5 => put(out, &hmac::<md5::Md5>(key, &[data])),
         mac::HMAC_BLAKE2S => put(out, &hmac_blake2s(key, &[data])),
         mac::BLAKE2S_KEYED_128 | mac::BLAKE2S_KEYED_256 => {
             use blake2::digest::{KeyInit, Mac};
@@ -106,7 +96,7 @@ pub(super) fn hkdf(alg: u32, salt: &[u8], ikm: &[u8], info: &[u8], out: &mut [u8
             out[at..at + n].copy_from_slice(&block[..n]);
             at += n;
             t = block.to_vec();
-            i += 1;
+            i = i.wrapping_add(1);
         }
         return Ok(out.len());
     }
@@ -360,5 +350,11 @@ mod tests {
         x25519(&a, Some(&bp), &mut shared).unwrap();
         assert_eq!(shared.to_vec(), hex("4a5d9d5ba4ce2de1728e3bf480350f25e07e21c947d19e3376f09b3c1e161742"));
         assert_eq!(x25519(&a, Some(&[0u8; 32]), &mut shared), Err(err::AUTH));
+    }
+
+    #[test]
+    fn the_longest_blake2s_key_fits() {
+        let mut out = vec![0u8; 255 * 32];
+        assert_eq!(hkdf(hash::BLAKE2S256, b"salt", b"ikm", b"info", &mut out), Ok(255 * 32));
     }
 }

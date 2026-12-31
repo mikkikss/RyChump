@@ -11,6 +11,7 @@ use super::res::{Res, Shared};
 pub(super) const EVENT_FUEL: u64 = 50_000_000;
 const INIT_FUEL: u64 = 300_000_000;
 pub(super) const IDLE: Duration = Duration::from_secs(60);
+const ABANDONED: Duration = Duration::from_secs(1);
 
 pub(super) struct Host {
     pub ctx: Rc<Ctx>,
@@ -30,6 +31,7 @@ pub(super) struct Instance {
     event: Option<TypedFunc<(u32, u32, u32), i32>>,
     instance: wasmi::Instance,
     _keep: Option<rv_stats::KeepAlive>,
+    pub fuel: std::cell::Cell<u64>,
 }
 
 fn trap_text(e: &wasmi::Error) -> String {
@@ -42,6 +44,10 @@ fn trap_text(e: &wasmi::Error) -> String {
 
 impl Instance {
     pub fn start(ctx: Rc<Ctx>, events: bool) -> Result<Rc<Self>, String> {
+        Self::start_with(ctx, events, events)
+    }
+
+    pub fn start_with(ctx: Rc<Ctx>, events: bool, init: bool) -> Result<Rc<Self>, String> {
         let p = &ctx.plugin;
         let shared = Shared::new();
         let limits = StoreLimitsBuilder::new()
@@ -79,7 +85,7 @@ impl Instance {
         } else {
             None
         };
-        if events {
+        if init {
             let init = instance.get_typed_func::<(), i32>(&store, "rn_init").map_err(|e| format!("rn_init: {e}"))?;
             let r = init.call(&mut store, ()).map_err(|e| trap_text(&e))?;
             if r < 0 {
@@ -89,7 +95,7 @@ impl Instance {
         }
         p.diag.starts.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let keep = (events && ctx.perms.keepalive).then(rv_stats::KeepAlive::new);
-        Ok(Rc::new(Self { ctx, shared, store: RefCell::new(store), event, instance, _keep: keep }))
+        Ok(Rc::new(Self { ctx, shared, store: RefCell::new(store), event, instance, _keep: keep, fuel: std::cell::Cell::new(EVENT_FUEL) }))
     }
 
     pub fn call(&self, name: &str, arg: Vec<u8>) -> Result<Option<Vec<u8>>, String> {
@@ -106,10 +112,14 @@ impl Instance {
         Ok(store.data_mut().ret.take())
     }
 
-    fn dispatch(&self, kind: u32, a: u32, b: u32) -> Result<(), String> {
+    pub fn take_ret(&self) -> Option<Vec<u8>> {
+        self.store.borrow_mut().data_mut().ret.take()
+    }
+
+    pub(super) fn dispatch(&self, kind: u32, a: u32, b: u32) -> Result<(), String> {
         let Some(f) = &self.event else { return Ok(()) };
         let mut store = self.store.borrow_mut();
-        store.set_fuel(EVENT_FUEL).map_err(|e| e.to_string())?;
+        store.set_fuel(self.fuel.get()).map_err(|e| e.to_string())?;
         store.data_mut().calls = 0;
         f.call(&mut *store, (kind, a, b)).map(|_| ()).map_err(|e| {
             let n = store.data().calls;
@@ -121,6 +131,7 @@ impl Instance {
         if self.shared.dead.replace(true) {
             return;
         }
+        super::live::withdraw(self.shared.live.get());
         let all = self.shared.table.borrow_mut().drain();
         for r in all {
             match &r {
@@ -146,6 +157,7 @@ impl Drop for Instance {
 
 pub(super) async fn drive(inst: Rc<Instance>) {
     let diag = &inst.ctx.plugin.diag;
+    let mut since: Option<tokio::time::Instant> = None;
     loop {
         while let Some((k, a, b)) = inst.shared.pop() {
             if inst.dead() {
@@ -154,17 +166,28 @@ pub(super) async fn drive(inst: Rc<Instance>) {
             if let Err(e) = inst.dispatch(k, a, b) {
                 diag.trapped(&format!("crashed: {e}"));
                 tracing::warn!(target: "rv::plugin", "{}: {e}", inst.ctx.plugin.manifest.id);
-                inst.kill(&format!("plugin {} crashed: {e}", inst.ctx.plugin.manifest.name));
+                inst.kill(&crate::tr!(
+                    "Плагин «{}» завершился со сбоем: {e}",
+                    "The plugin “{}” crashed: {e}",
+                    inst.ctx.plugin.manifest.name
+                ));
                 return;
             }
         }
         if inst.dead() {
             return;
         }
-        let idle = inst.shared.apps.get() == 0 && !inst.ctx.perms.keepalive;
+        let abandoned = inst.shared.owners.get() == 0;
+        let idle = inst.shared.apps.get() == 0 && (abandoned || !inst.ctx.perms.keepalive);
+        if idle {
+            since.get_or_insert_with(tokio::time::Instant::now);
+        } else {
+            since = None;
+        }
+        let deadline = since.map(|t| t + if abandoned { ABANDONED } else { IDLE });
         tokio::select! {
             _ = inst.shared.wake.notified() => {}
-            _ = tokio::time::sleep(IDLE), if idle => {
+            _ = tokio::time::sleep_until(deadline.unwrap_or_else(tokio::time::Instant::now)), if deadline.is_some() => {
                 if inst.shared.apps.get() == 0 {
                     let _ = inst.dispatch(ev::STOP, 0, 0);
                     inst.kill("plugin idle");

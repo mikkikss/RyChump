@@ -121,13 +121,15 @@ impl Drop for Client {
     }
 }
 impl Client {
-    pub async fn new(conn: quinn::Connection, endpoint: quinn::Endpoint) -> io::Result<Self> {
+    pub async fn new(conn: quinn::Connection, endpoint: quinn::Endpoint, keepalive: bool) -> io::Result<Self> {
         let mut control = conn.open_uni().await.map_err(connection_error)?;
         control.write_all(&h3::control_stream()).await.map_err(write_error)?;
         let goaway = Rc::new(Cell::new(None));
         let c = conn.clone();
         let g = goaway.clone();
+        let awake = keepalive.then(rv_stats::KeepAlive::new);
         tokio::task::spawn_local(async move {
+            let _awake = awake;
             let seen = Rc::new(Cell::new(0u8));
             loop {
                 let mut r = tokio::select! {
@@ -167,7 +169,7 @@ impl Client {
             quinn::WriteError::Stopped(c) if c.into_inner() == REQUEST_REJECTED as u64 => unprocessed(write_error(e)),
             e => write_error(e),
         })?;
-        let mut send = SendBody { send, pending: Vec::new(), at: 0, accepted: 0, finished: false };
+        let mut send = SendBody { send, conn: self.conn.clone(), pending: Vec::new(), at: 0, finished: false };
         let sent = req.body.as_ref().filter(|b| !b.is_empty());
         if let Some(b) = sent {
             send.send_all(b.clone()).await.map_err(rejected)?;
@@ -300,20 +302,14 @@ fn request_headers(host: &str, req: &request::Request, streaming: bool) -> io::R
 
 pub(super) struct SendBody {
     send: quinn::SendStream,
+    conn: quinn::Connection,
     pending: Vec<u8>,
     at: usize,
-    accepted: usize,
     finished: bool,
 }
 impl SendBody {
     fn drain(&mut self, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        while self.at < self.pending.len() {
-            let n = ready!(Pin::new(&mut self.send).poll_write(cx, &self.pending[self.at..]))?;
-            if n == 0 {
-                return Poll::Ready(Err(io::ErrorKind::WriteZero.into()));
-            }
-            self.at += n;
-        }
+        ready!(rv_net::poll_write_all(&mut self.send, cx, &self.pending, &mut self.at))?;
         self.pending.clear();
         self.at = 0;
         Poll::Ready(Ok(()))
@@ -337,10 +333,19 @@ impl SendBody {
         self.finished = true;
         Ok(())
     }
-    pub(super) fn acked(&self) -> impl Future<Output = ()> + 'static {
-        let stopped = self.send.stopped();
+    pub(super) fn acked(&self) -> impl Future<Output = bool> + 'static {
+        let (stopped, conn) = (self.send.stopped(), self.conn.clone());
         async move {
-            let _ = stopped.await;
+            let mut stopped = std::pin::pin!(stopped);
+            loop {
+                let heard = conn.stats().udp_rx.datagrams;
+                if tokio::time::timeout(UPLOAD_TIMEOUT, &mut stopped).await.is_ok() {
+                    return true;
+                }
+                if conn.stats().udp_rx.datagrams == heard {
+                    return false;
+                }
+            }
         }
     }
 }
@@ -356,15 +361,14 @@ impl AsyncWrite for SendBody {
         if self.finished {
             return Poll::Ready(Err(io::ErrorKind::BrokenPipe.into()));
         }
-        if self.pending.is_empty() {
-            if b.is_empty() {
-                return Poll::Ready(Ok(0));
-            }
-            self.accepted = b.len().min(8192);
-            self.pending = h3::frame(DATA, &b[..self.accepted]);
-        }
         ready!(self.drain(cx))?;
-        Poll::Ready(Ok(self.accepted))
+        if b.is_empty() {
+            return Poll::Ready(Ok(0));
+        }
+        let n = b.len().min(8192);
+        self.pending = h3::frame(DATA, &b[..n]);
+        let _ = self.drain(cx)?;
+        Poll::Ready(Ok(n))
     }
     fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
         self.drain(cx)

@@ -16,10 +16,9 @@ use smoltcp::phy::{self, Device, DeviceCapabilities, Medium};
 use smoltcp::socket::{tcp, udp};
 use smoltcp::wire::{HardwareAddress, IpAddress, IpCidr, IpEndpoint};
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
-use tokio::sync::mpsc;
 
 use super::Ctx;
-use super::outbound::PluginOutbound;
+use super::instance::Instance;
 use super::res::{Op, Shared};
 use crate::{BoxStream, Error};
 
@@ -119,8 +118,9 @@ impl Stack {
                 keep.push((h, at));
             }
         }
+        let reap = keep.iter().map(|(_, at)| (LINGER + Duration::from_millis(1)).saturating_sub(at.elapsed())).min();
         *self.orphans.borrow_mut() = keep;
-        let d = iface.poll_delay(now, &socks).map(Duration::from);
+        let d = iface.poll_delay(now, &socks).map(Duration::from).into_iter().chain(reap).min();
         drop((iface, socks));
         if !self.dev.borrow().tx.is_empty() && self.want_read.replace(false) {
             self.push(ev::READABLE);
@@ -136,7 +136,7 @@ impl Stack {
 
     fn next_port(&self) -> u16 {
         let p = self.port.get();
-        self.port.set(if p >= 65535 { 49152 } else { p + 1 });
+        self.port.set(if p == u16::MAX { 49152 } else { p + 1 });
         p
     }
 
@@ -184,6 +184,9 @@ impl Stack {
         {
             return Ok(ips.clone());
         }
+        if !crate::dns::fits_query(name) {
+            return Err(Error::Io(io::Error::new(io::ErrorKind::InvalidInput, "dns: name does not fit a query")));
+        }
         let mut last = Error::Io(io::Error::new(io::ErrorKind::NotFound, format!("{name}: no address")));
         let mut types = Vec::new();
         if self.v4 {
@@ -222,7 +225,15 @@ impl Stack {
         let u = UdpSock::new(self)?;
         for wait in DNS_TRIES {
             u.send(to, q)?;
-            match tokio::time::timeout(wait, poll_fn(|cx| u.poll_recv(cx))).await {
+            let reply = async {
+                loop {
+                    let (from, d) = poll_fn(|cx| u.poll_recv(cx)).await?;
+                    if d.get(..2) == q.get(..2) {
+                        return io::Result::Ok((from, d));
+                    }
+                }
+            };
+            match tokio::time::timeout(wait, reply).await {
                 Ok(Ok((_, d))) => return Ok(d),
                 Ok(Err(e)) => return Err(Error::Io(e)),
                 Err(_) => {}
@@ -237,14 +248,15 @@ async fn run(s: Rc<Stack>) {
         let poked = s.poke.notified();
         tokio::pin!(poked);
         poked.as_mut().enable();
-        let delay = s.poll().unwrap_or(Duration::from_secs(60));
-        if delay.is_zero() {
+        let delay = s.poll();
+        let full = s.dev.borrow().tx.len() >= QUEUE;
+        if delay.is_some_and(|d| d.is_zero()) && !full {
             tokio::task::yield_now().await;
             continue;
         }
         tokio::select! {
             _ = poked => {}
-            _ = tokio::time::sleep(delay) => {}
+            _ = tokio::time::sleep(delay.unwrap_or_default()), if delay.is_some() && !full => {}
         }
     }
 }
@@ -267,10 +279,13 @@ impl TunRes {
         if p.len() > out.len() {
             return Err((err::TOO_SMALL, format!("packet of {} bytes", p.len())));
         }
+        let full = dev.tx.len() >= QUEUE;
         let p = dev.tx.pop_front().unwrap();
         out[..p.len()].copy_from_slice(&p);
         drop(dev);
-        self.stack.poke.notify_one();
+        if full {
+            self.stack.poke.notify_one();
+        }
         Ok(p.len())
     }
 
@@ -300,6 +315,14 @@ fn arg_err(m: impl Into<String>) -> (i32, String) {
     (err::INVALID, m.into())
 }
 
+fn cidr(a: &str) -> Result<IpCidr, (i32, String)> {
+    let (ip, len) = a.split_once('/').map_or((a, None), |(ip, len)| (ip, Some(len)));
+    let ip = ip.parse::<IpAddr>().map_err(|_| arg_err(format!("bad address {a}")))?;
+    let max = if ip.is_ipv4() { 32 } else { 128 };
+    let len = len.map_or(Some(max), |l| l.parse().ok().filter(|l| *l <= max));
+    Ok(IpCidr::new(IpAddress::from(ip), len.ok_or_else(|| arg_err(format!("bad prefix in {a}")))?))
+}
+
 pub(super) fn open(ctx: &Rc<Ctx>, shared: &Rc<Shared>, v: &Value) -> Result<u32, (i32, String)> {
     if ctx.plugin.manifest.kind != super::Kind::Tunnel {
         return Err((err::DENIED, "only tunnel plugins can open a TUN".into()));
@@ -318,20 +341,7 @@ pub(super) fn open(ctx: &Rc<Ctx>, shared: &Rc<Shared>, v: &Value) -> Result<u32,
             _ => Vec::new(),
         }
     };
-    let mut addrs = Vec::new();
-    for a in list("address") {
-        let (ip, len) = match a.split_once('/') {
-            Some((ip, l)) => (
-                ip.parse::<IpAddr>().map_err(|_| arg_err(format!("bad address {a}")))?,
-                l.parse::<u8>().map_err(|_| arg_err(format!("bad prefix in {a}")))?,
-            ),
-            None => {
-                let ip = a.parse::<IpAddr>().map_err(|_| arg_err(format!("bad address {a}")))?;
-                (ip, if ip.is_ipv4() { 32 } else { 128 })
-            }
-        };
-        addrs.push(IpCidr::new(IpAddress::from(ip), len));
-    }
+    let addrs = list("address").iter().map(|a| cidr(a)).collect::<Result<Vec<_>, _>>()?;
     if addrs.is_empty() || addrs.len() > 4 {
         return Err(arg_err("1..4 tunnel addresses are needed"));
     }
@@ -400,8 +410,7 @@ pub(super) fn open(ctx: &Rc<Ctx>, shared: &Rc<Shared>, v: &Value) -> Result<u32,
     Ok(h)
 }
 
-async fn stack(o: &PluginOutbound) -> Result<(Rc<super::instance::Instance>, Rc<Stack>), Error> {
-    let inst = o.instance_for_tun()?;
+async fn stack(inst: &Instance) -> Result<Rc<Stack>, Error> {
     let wait = async {
         loop {
             let up = inst.shared.tun_up.notified();
@@ -416,10 +425,9 @@ async fn stack(o: &PluginOutbound) -> Result<(Rc<super::instance::Instance>, Rc<
             up.await;
         }
     };
-    let s = tokio::time::timeout(CONNECT_TIMEOUT, wait)
+    tokio::time::timeout(CONNECT_TIMEOUT, wait)
         .await
-        .map_err(|_| Error::Io(io::Error::new(io::ErrorKind::TimedOut, "the plugin did not open its tunnel")))??;
-    Ok((inst, s))
+        .map_err(|_| Error::Io(io::Error::new(io::ErrorKind::TimedOut, "the plugin did not open its tunnel")))?
 }
 
 struct AppGuard(Rc<Shared>);
@@ -434,11 +442,14 @@ impl AppGuard {
 impl Drop for AppGuard {
     fn drop(&mut self) {
         self.0.apps.set(self.0.apps.get().saturating_sub(1));
+        if self.0.apps.get() == 0 {
+            self.0.wake.notify_one();
+        }
     }
 }
 
-pub(super) async fn connect(o: &PluginOutbound, dest: Address, port: u16) -> Result<BoxStream, Error> {
-    let (inst, s) = stack(o).await?;
+pub(super) async fn connect(inst: Rc<Instance>, dest: Address, port: u16) -> Result<BoxStream, Error> {
+    let s = stack(&inst).await?;
     let guard = AppGuard::new(&inst.shared);
     drop(inst);
     let ips = match &dest {
@@ -607,19 +618,20 @@ impl UdpSock {
         Ok(Self { s: s.clone(), h })
     }
 
-    fn send(&self, to: SocketAddr, data: &[u8]) -> Result<(), Error> {
+    fn send(&self, to: SocketAddr, data: &[u8]) -> Result<bool, Error> {
         self.s.family_ok(to.ip())?;
         if self.s.closed.get() {
             return Err(Error::Io(io::Error::new(io::ErrorKind::NotConnected, "tunnel is down")));
         }
-        let _ = self
+        let sent = self
             .s
             .sockets
             .borrow_mut()
             .get_mut::<udp::Socket>(self.h)
-            .send_slice(data, IpEndpoint::new(IpAddress::from(to.ip()), to.port()));
+            .send_slice(data, IpEndpoint::new(IpAddress::from(to.ip()), to.port()))
+            .is_ok();
         self.s.poke.notify_one();
-        Ok(())
+        Ok(sent)
     }
 
     fn poll_recv(&self, cx: &mut Context<'_>) -> Poll<io::Result<(SocketAddr, Vec<u8>)>> {
@@ -650,16 +662,23 @@ impl Drop for UdpSock {
 }
 
 pub(super) async fn udp_session(
-    o: &PluginOutbound,
+    inst: Rc<Instance>,
     first: (SocketAddr, Vec<u8>),
-    rx: &mut mpsc::Receiver<(SocketAddr, Vec<u8>)>,
+    rx: &mut crate::UdpIn<'_>,
     reply: &dyn Fn(SocketAddr, &[u8]),
 ) -> Result<(), Error> {
-    let (inst, s) = stack(o).await?;
+    let s = stack(&inst).await?;
     let _app = AppGuard::new(&inst.shared);
     drop(inst);
     let u = UdpSock::new(&s)?;
-    u.send(first.0, &first.1)?;
+    let send = |to: SocketAddr, data: &[u8]| {
+        u.send(to, data).inspect(|&sent| {
+            if sent {
+                rv_stats::add(rv_stats::Slot::VpnUp, data.len() as u64);
+            }
+        })
+    };
+    send(first.0, &first.1)?;
     let idle = tokio::time::sleep(crate::UDP_IDLE);
     tokio::pin!(idle);
     let mut last = tokio::time::Instant::now();
@@ -667,7 +686,7 @@ pub(super) async fn udp_session(
         tokio::select! {
             p = rx.recv() => {
                 let Some((dst, data)) = p else { return Ok(()) };
-                u.send(dst, &data)?;
+                send(dst, &data)?;
                 crate::udp_touch(&mut last, idle.as_mut(), crate::UDP_IDLE);
             }
             r = poll_fn(|cx| u.poll_recv(cx)) => {
@@ -675,7 +694,11 @@ pub(super) async fn udp_session(
                 reply(src, &d);
                 crate::udp_touch(&mut last, idle.as_mut(), crate::UDP_IDLE);
             }
-            _ = &mut idle => return Ok(()),
+            _ = &mut idle => {
+                if crate::udp_expired(last, idle.as_mut(), crate::UDP_IDLE) {
+                    return Ok(());
+                }
+            }
         }
     }
 }
@@ -683,6 +706,16 @@ pub(super) async fn udp_session(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tunnel_address_with_a_wrong_prefix_is_refused() {
+        for a in ["10.0.0.1/33", "10.0.0.1/", "10.0.0.1/-1", "fd00::1/129", "fd00::1/300", "x/8"] {
+            assert!(cidr(a).is_err(), "{a}");
+        }
+        for (a, len) in [("10.0.0.1", 32), ("10.0.0.1/0", 0), ("10.0.0.1/24", 24), ("fd00::1", 128), ("fd00::1/64", 64)] {
+            assert_eq!(cidr(a).unwrap().prefix_len(), len, "{a}");
+        }
+    }
 
     #[test]
     fn stack_speaks_tcp_and_dns_through_packets() {
@@ -701,6 +734,7 @@ mod tests {
                 grants: Default::default(),
                 diag: Default::default(),
                 kv: Default::default(),
+                routes: std::sync::Mutex::new(None),
                 dir: None,
             });
             let ctx = Rc::new(Ctx::offline(plugin));

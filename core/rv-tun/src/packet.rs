@@ -7,6 +7,8 @@ pub const PROTO_UDP: u8 = 17;
 pub const PROTO_ICMP: u8 = 1;
 pub const PROTO_ICMPV6: u8 = 58;
 
+const LOCAL_HOPS: u8 = 64;
+
 pub const TCP_FIN: u8 = 0x01;
 pub const TCP_SYN: u8 = 0x02;
 pub const TCP_RST: u8 = 0x04;
@@ -24,12 +26,19 @@ pub struct Parsed {
     pub dst_port: u16,
     pub tcp_flags: u8,
     pub payload_offset: usize,
+    pub hops: u8,
+}
+
+impl Parsed {
+    pub fn forwarded_flow(&self) -> bool {
+        self.hops != LOCAL_HOPS && (self.proto == PROTO_UDP || (self.proto == PROTO_TCP && self.tcp_flags & (TCP_SYN | TCP_ACK) == TCP_SYN))
+    }
 }
 
 pub fn parse(pkt: &[u8]) -> Option<Parsed> {
     let first = *pkt.first()?;
     let version = first >> 4;
-    let (src, dst, off, total, proto) = if version == 4 {
+    let (src, dst, off, mut total, proto) = if version == 4 {
         if pkt.len() < 20 {
             return None;
         }
@@ -99,6 +108,7 @@ pub fn parse(pkt: &[u8]) -> Option<Parsed> {
             sport = u16::from_be_bytes([pkt[off], pkt[off + 1]]);
             dport = u16::from_be_bytes([pkt[off + 2], pkt[off + 3]]);
             payload = off + 8;
+            total = off + n;
         }
         _ => {}
     }
@@ -113,6 +123,7 @@ pub fn parse(pkt: &[u8]) -> Option<Parsed> {
         dst_port: dport,
         tcp_flags: flags,
         payload_offset: payload,
+        hops: if version == 4 { pkt[8] } else { pkt[7] },
     })
 }
 
@@ -253,38 +264,76 @@ pub fn build_udp(src: SocketAddr, dst: SocketAddr, payload: &[u8], out: &mut Vec
     }
 }
 
+fn reply_ip(orig: &[u8], proto: u8, out: &mut [u8]) {
+    let len = out.len();
+    if orig[0] >> 4 == 4 {
+        out[0] = 0x45;
+        out[2..4].copy_from_slice(&(len as u16).to_be_bytes());
+        out[8] = 64;
+        out[9] = proto;
+        out[12..16].copy_from_slice(&orig[16..20]);
+        out[16..20].copy_from_slice(&orig[12..16]);
+        let c = checksum(&out[..20]);
+        out[10..12].copy_from_slice(&c.to_be_bytes());
+    } else {
+        out[0] = 0x60;
+        out[4..6].copy_from_slice(&((len - 40) as u16).to_be_bytes());
+        out[6] = proto;
+        out[7] = 64;
+        out[8..24].copy_from_slice(&orig[24..40]);
+        out[24..40].copy_from_slice(&orig[8..24]);
+    }
+}
+
+pub fn is_echo(pkt: &[u8], p: &Parsed) -> bool {
+    let kind = match p.proto {
+        PROTO_ICMP if p.version == 4 => 8,
+        PROTO_ICMPV6 if p.version == 6 => 128,
+        _ => return false,
+    };
+    p.total_len >= p.ip_header_len + 8 && pkt.get(p.ip_header_len..p.ip_header_len + 2) == Some(&[kind, 0])
+}
+
+pub fn build_echo_reply(orig: &[u8], p: &Parsed, out: &mut Vec<u8>) {
+    out.clear();
+    let body = &orig[p.ip_header_len..p.total_len];
+    let ip = if p.version == 4 { 20 } else { 40 };
+    out.resize(ip + body.len(), 0);
+    reply_ip(orig, p.proto, out);
+    out[ip..].copy_from_slice(body);
+    out[ip..ip + 4].copy_from_slice(&[if p.version == 4 { 0 } else { 129 }, 0, 0, 0]);
+    let c = if p.version == 4 { checksum(&out[ip..]) } else { transport_checksum(out, ip, PROTO_ICMPV6, 6) };
+    out[ip + 2..ip + 4].copy_from_slice(&c.to_be_bytes());
+}
+
 pub fn build_port_unreachable(orig: &[u8], p: &Parsed, out: &mut Vec<u8>) {
+    build_unreachable(orig, p, 3, 4, out);
+}
+
+pub fn build_host_unreachable(orig: &[u8], p: &Parsed, out: &mut Vec<u8>) {
+    build_unreachable(orig, p, 1, 3, out);
+}
+
+fn build_unreachable(orig: &[u8], p: &Parsed, code4: u8, code6: u8, out: &mut Vec<u8>) {
     out.clear();
     let n = p.total_len.min(orig.len());
     if p.version == 4 {
         let q = (p.ip_header_len + 8).min(n);
         let total = 28 + q;
         out.resize(total, 0);
-        out[0] = 0x45;
-        out[2..4].copy_from_slice(&(total as u16).to_be_bytes());
-        out[8] = 64;
-        out[9] = 1;
-        out[12..16].copy_from_slice(&orig[16..20]);
-        out[16..20].copy_from_slice(&orig[12..16]);
+        reply_ip(orig, PROTO_ICMP, out);
         out[20] = 3;
-        out[21] = 3;
+        out[21] = code4;
         out[28..].copy_from_slice(&orig[..q]);
         let c = checksum(&out[20..]);
         out[22..24].copy_from_slice(&c.to_be_bytes());
-        let c = checksum(&out[..20]);
-        out[10..12].copy_from_slice(&c.to_be_bytes());
     } else {
         let q = n.min(1232);
         let total = 48 + q;
         out.resize(total, 0);
-        out[0] = 0x60;
-        out[4..6].copy_from_slice(&((total - 40) as u16).to_be_bytes());
-        out[6] = 58;
-        out[7] = 64;
-        out[8..24].copy_from_slice(&orig[24..40]);
-        out[24..40].copy_from_slice(&orig[8..24]);
+        reply_ip(orig, PROTO_ICMPV6, out);
         out[40] = 1;
-        out[41] = 4;
+        out[41] = code6;
         out[48..].copy_from_slice(&orig[..q]);
         let c = transport_checksum(out, 40, 58, 6);
         out[42..44].copy_from_slice(&c.to_be_bytes());
@@ -305,23 +354,7 @@ pub fn build_tcp_rst(orig: &[u8], p: &Parsed, out: &mut Vec<u8>) {
         if flags & TCP_ACK != 0 { (ack_in, 0, TCP_RST) } else { (0, seq.wrapping_add(seg), TCP_RST | TCP_ACK) };
     let ip = if p.version == 4 { 20 } else { 40 };
     out.resize(ip + 20, 0);
-    if p.version == 4 {
-        out[0] = 0x45;
-        out[2..4].copy_from_slice(&((ip + 20) as u16).to_be_bytes());
-        out[8] = 64;
-        out[9] = PROTO_TCP;
-        out[12..16].copy_from_slice(&orig[16..20]);
-        out[16..20].copy_from_slice(&orig[12..16]);
-        let c = checksum(&out[..20]);
-        out[10..12].copy_from_slice(&c.to_be_bytes());
-    } else {
-        out[0] = 0x60;
-        out[4..6].copy_from_slice(&20u16.to_be_bytes());
-        out[6] = PROTO_TCP;
-        out[7] = 64;
-        out[8..24].copy_from_slice(&orig[24..40]);
-        out[24..40].copy_from_slice(&orig[8..24]);
-    }
+    reply_ip(orig, PROTO_TCP, out);
     out[ip..ip + 2].copy_from_slice(&p.dst_port.to_be_bytes());
     out[ip + 2..ip + 4].copy_from_slice(&p.src_port.to_be_bytes());
     out[ip + 4..ip + 8].copy_from_slice(&rst_seq.to_be_bytes());
@@ -417,6 +450,52 @@ mod proofs;
 #[cfg(test)]
 mod tests {
 
+    fn echo_request(v6: bool, body: &[u8]) -> Vec<u8> {
+        let (ip, kind, proto) = if v6 { (40, 128, PROTO_ICMPV6) } else { (20, 8, PROTO_ICMP) };
+        let mut from = vec![0; 40];
+        from[0] = if v6 { 0x60 } else { 0x45 };
+        if v6 {
+            from[8..24].copy_from_slice(&"2001:db8::1".parse::<std::net::Ipv6Addr>().unwrap().octets());
+            from[24..40].copy_from_slice(&"fd00::2".parse::<std::net::Ipv6Addr>().unwrap().octets());
+        } else {
+            from[12..20].copy_from_slice(&[1, 1, 1, 1, 172, 19, 0, 1]);
+        }
+        let mut pkt = vec![0; ip + 8 + body.len()];
+        reply_ip(&from, proto, &mut pkt);
+        pkt[ip..ip + 8].copy_from_slice(&[kind, 0, 0, 0, 0x12, 0x34, 0, 7]);
+        pkt[ip + 8..].copy_from_slice(body);
+        pkt
+    }
+
+    #[test]
+    fn echo_is_answered_with_the_same_id_number_and_body() {
+        for v6 in [false, true] {
+            for len in [0usize, 1, 56, 1400] {
+                let body: Vec<u8> = (0..len).map(|i| (i * 7 + 3) as u8).collect();
+                let ask = echo_request(v6, &body);
+                let p = parse(&ask).unwrap();
+                assert!(is_echo(&ask, &p));
+                let mut out = Vec::new();
+                build_echo_reply(&ask, &p, &mut out);
+                let r = parse(&out).unwrap();
+                let ip = r.ip_header_len;
+                assert_eq!((r.src, r.dst, r.proto), (p.dst, p.src, p.proto));
+                assert_eq!(out[ip..ip + 2], [if v6 { 129 } else { 0 }, 0]);
+                assert_eq!(out[ip + 4..ip + 8], [0x12, 0x34, 0, 7]);
+                assert_eq!(out[ip + 8..], body);
+                assert_eq!(if v6 { transport_checksum(&out, ip, PROTO_ICMPV6, 6) } else { checksum(&out[ip..]) }, 0);
+                assert!(!is_echo(&out, &r));
+
+                build_host_unreachable(&ask, &p, &mut out);
+                let ip = parse(&out).unwrap().ip_header_len;
+                assert_eq!(out[ip..ip + 2], if v6 { [1, 3] } else { [3, 1] });
+            }
+        }
+        let mut short = echo_request(false, &[]);
+        short[3] = 24;
+        assert!(!is_echo(&short, &parse(&short).unwrap()));
+    }
+
     #[test]
     fn udp_header_matches_build_udp() {
         for (a, b) in [("172.19.0.2:53", "172.19.0.1:40000"), ("[2001:db8::1]:443", "[fd00::2]:5000")] {
@@ -433,6 +512,22 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn only_new_flows_of_other_devices_count_as_forwarded() {
+        for (a, b, at) in [("192.168.43.7:40000", "192.0.2.1:443", 8), ("[2001:db8::1]:40000", "[2001:db8::2]:443", 7)] {
+            let mut udp = Vec::new();
+            build_udp(a.parse().unwrap(), b.parse().unwrap(), b"x", &mut udp);
+            for (hops, want) in [(64, false), (63, true), (127, true)] {
+                udp[at] = hops;
+                let p = parse(&udp).unwrap();
+                assert_eq!(p.forwarded_flow(), want, "{a} {hops}");
+                assert_eq!(Parsed { proto: PROTO_TCP, tcp_flags: TCP_SYN, ..p }.forwarded_flow(), want);
+                assert!(!Parsed { proto: PROTO_TCP, tcp_flags: TCP_ACK, ..p }.forwarded_flow());
+                assert!(!Parsed { proto: PROTO_TCP, tcp_flags: TCP_SYN | TCP_ACK, ..p }.forwarded_flow());
+            }
+        }
+    }
 
     #[test]
     fn tcp_pieces_are_valid_segments() {
@@ -548,6 +643,17 @@ mod tests {
             assert_eq!(transport_checksum(&b, if v6 { 40 } else { 20 }, 17, if v6 { 6 } else { 4 }), 0);
         }
     }
+    #[test]
+    fn udp_length_wins_over_trailing_bytes() {
+        let mut v4 = Vec::new();
+        build_udp(addr(false, 1, 3), addr(false, 2, 4), b"abc", &mut v4);
+        let whole = v4.len();
+        v4.extend_from_slice(&[9; 5]);
+        let n = v4.len() as u16;
+        v4[2..4].copy_from_slice(&n.to_be_bytes());
+        assert_eq!(parse(&v4).unwrap().total_len, whole);
+    }
+
     #[test]
     fn parse_extensions_fragments_and_truncation() {
         let mut b = Vec::new();

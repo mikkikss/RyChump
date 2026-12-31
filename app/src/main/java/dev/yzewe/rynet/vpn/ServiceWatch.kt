@@ -83,7 +83,7 @@ internal fun RynetService.watchNetwork() {
     val onBest = { network: Network ->
         if (current != null && current != network) {
             val dns = systemDns(network).toString()
-            synchronized(lock) { if (handle != 0L) Native.networkChanged(handle, dns) }
+            synchronized(lock) { if (handle != 0L) Native.networkChanged(handle, dns, true) }
             Diag.event(this@watchNetwork, "net", "state" to "changed")
             val s = Settings.load(this@watchNetwork)
             wlHoldUntil = 0L

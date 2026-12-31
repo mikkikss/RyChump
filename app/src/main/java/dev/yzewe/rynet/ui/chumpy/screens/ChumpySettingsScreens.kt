@@ -1032,7 +1032,7 @@ fun ChumpyAboutScreen(
                 {
                     PlainRow(
                         title = tr("Ядро", "Core"),
-                        supporting = "ryNet 1.21.1 · Rust",
+                        supporting = "ryNet 1.26.0 · Rust (+ xicmp)",
                         trailing = { AboutBadgePill(coreStateLabel) },
                     )
                 },

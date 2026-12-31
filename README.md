@@ -16,9 +16,9 @@
 
 <p align="center">
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-GPL--3.0-blue.svg" alt="License: GPL-3.0"></a>
-  <img src="https://img.shields.io/badge/Version-1.3.0-brightgreen" alt="Version: 1.3.0">
+  <img src="https://img.shields.io/badge/Version-1.4.0-brightgreen" alt="Version: 1.4.0">
   <img src="https://img.shields.io/badge/Android-8.0%2B-3DDC84?logo=android&logoColor=white" alt="Android 8.0+">
-  <img src="https://img.shields.io/badge/Core-ryNet%20v1.21.1%20(Rust)-6FACED" alt="Core: ryNet v1.21.1">
+  <img src="https://img.shields.io/badge/Core-ryNet%20v1.26.0%20(Rust)-6FACED" alt="Core: ryNet v1.26.0">
   <img src="https://img.shields.io/badge/UI-Material%203%20Expressive-9C27B0" alt="UI: Material 3 Expressive">
   <img src="https://img.shields.io/badge/Creators-mikkikss%20%26%20Antigravity%20(Gemini)-8E75B2" alt="Creators: mikkikss & Google Antigravity (Gemini)">
   <img src="https://img.shields.io/badge/Package-io.github.mikkikss.rychump-informational" alt="Package ID">
@@ -41,7 +41,7 @@
 ## Что внутри
 
 ### От ядра и функциональности ryNet
-- **Нативное Rust-ядро `librynet.so` (`arm64-v8a` / `armeabi-v7a`)** — поддержка `VLESS`, `VMess`, `Trojan`, `Shadowsocks`, `Hysteria2`.
+- **Нативное Rust-ядро `librynet.so` (`arm64-v8a` / `armeabi-v7a`)** — поддержка `VLESS`, `VMess`, `Trojan`, `Shadowsocks`, `Hysteria2` (включая `finalmask udp xicmp` без root).
 - **Гибкая маршрутизация и наборы правил (RuleSets)** — режимы `Умный`, `Из подписки`, `Весь трафик`, `По правилам`; разделение по приложениям (в том числе только выбранные приложения), доменам, категориям и сетям, а также правило «Через сервер».
 - **Умный автовыбор и цепочки серверов** — автоматический подбор лучшего сервера по пингу и задержке, белые списки, закреплённые серверы и двойная цепочка (`вход → выход`).
 - **Сеть и защита от блокировок** — TLS-фрагментация, FakeDNS, свои DNS и DNS для конкретных серверов, настройка MTU, Kill Switch и режим локального SOCKS5/HTTP-прокси без системного VPN.
@@ -66,11 +66,11 @@
 
 ## Архитектура и языки
 
-В репозиторий включены **все исходники проекта** — как нативное Rust-ядро (`core/` из `yzewe/ryNet v1.21.1`), так и Android-клиент на Kotlin с портированным Material 3 Expressive интерфейсом Chumpy (`app/src/main/java/dev/yzewe/rynet/ui/chumpy/`).
+В репозиторий включены **все исходники проекта** — как нативное Rust-ядро (`core/` из `yzewe/ryNet v1.26.0` с поддержкой `xicmp`), так и Android-клиент на Kotlin с портированным Material 3 Expressive интерфейсом Chumpy (`app/src/main/java/dev/yzewe/rynet/ui/chumpy/`).
 
 | Язык | Доля кода | Объём | Где находится и за что отвечает |
 | :--- | :---: | :---: | :--- |
-| **Rust** | **~57.4%** | ~2.77 МБ | `core/` (`yzewe/ryNet v1.21.1`) — нативное VPN-ядро `librynet.so` (`VLESS`, `VMess`, `Trojan`, `Shadowsocks`, `Hysteria2`, TUN, маршрутизация) |
+| **Rust** | **~57.4%** | ~2.77 МБ | `core/` (`yzewe/ryNet v1.26.0` + `xicmp`) — нативное VPN-ядро `librynet.so` (`VLESS`, `VMess`, `Trojan`, `Shadowsocks`, `Hysteria2`, `xicmp`, TUN, маршрутизация) |
 | **Kotlin** | **~42.2%** | ~2.04 МБ | `app/` (193 `.kt` + 3 `.kts` файла) — логика `ryNet` (~1.50 МБ) и портированный интерфейс в стиле `Chumpy` (`ui/chumpy/`, 36 файлов, ~542 КБ) |
 | **PowerShell** | **~0.2%** | ~11 КБ | `scripts/publish.ps1` — автоматизация тестов, сборки APK, подписи и публикации релизов на GitHub |
 | **Shell / C / Go** | **~0.1%** | ~4.8 КБ | `core/build-android.sh` и вспомогательные обвязки сборки ядра |
@@ -89,7 +89,7 @@
 
 ## Сборка из исходников
 
-Для сборки понадобятся **JDK 21** и **Android SDK** (`compileSdk 37`). Исходники нативного Rust-ядра уже лежат прямо в папке [`core/`](core) (версия `yzewe/ryNet` `v1.21.1`):
+Для сборки понадобятся **JDK 21** и **Android SDK** (`compileSdk 37`). Исходники нативного Rust-ядра уже лежат прямо в папке [`core/`](core) (версия `yzewe/ryNet` `v1.26.0` + `xicmp`):
 
 1. Если установлены **Rust** и **Android NDK**, Gradle автоматически соберёт `librynet.so` из `core/` во время сборки (при необходимости пересобрать принудительно — добавь `-PrebuildCore`). Либо положи готовые `librynet.so` в:
    - `app/src/main/jniLibs/arm64-v8a/librynet.so`

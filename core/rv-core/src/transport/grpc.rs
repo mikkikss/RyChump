@@ -10,6 +10,7 @@ use std::time::Duration;
 use bytes::{Buf, BufMut, Bytes, BytesMut};
 use h2::client::{ResponseFuture, SendRequest};
 use h2::{RecvStream, SendStream};
+use rv_xhttp::transport::h2err;
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 
 use crate::outbound::dial::Dialer;
@@ -20,17 +21,31 @@ const MAX_HUNK: usize = rv_xhttp::activity::XRAY_BUFFER;
 const MAX_MESSAGE: usize = 4 << 20;
 const DATA_FRAME_BUDGET: usize = rv_xhttp::activity::BDP_LIMIT as usize / 2;
 
-fn h2err(e: h2::Error) -> io::Error {
-    if e.is_io() {
-        return e.into_io().unwrap();
+pub(crate) fn poll_send(
+    send: &mut Option<SendStream<Bytes>>,
+    pending: &mut Bytes,
+    cx: &mut Context<'_>,
+    error: fn(h2::Error) -> io::Error,
+) -> Poll<io::Result<()>> {
+    while !pending.is_empty() {
+        let Some(send) = send.as_mut() else {
+            return Poll::Ready(Err(io::ErrorKind::BrokenPipe.into()));
+        };
+        send.reserve_capacity(pending.len());
+        match ready!(send.poll_capacity(cx)) {
+            Some(Ok(n)) if n > 0 => {
+                let chunk = pending.split_to(n.min(pending.len()));
+                send.send_data(chunk, false).map_err(error)?;
+            }
+            Some(Ok(_)) => {
+                cx.waker().wake_by_ref();
+                return Poll::Pending;
+            }
+            Some(Err(e)) => return Poll::Ready(Err(error(e))),
+            None => return Poll::Ready(Err(io::ErrorKind::BrokenPipe.into())),
+        }
     }
-    if e.is_remote()
-        && e.is_reset()
-        && let Some(r) = e.reason().filter(|r| *r == h2::Reason::INTERNAL_ERROR || *r == h2::Reason::CANCEL)
-    {
-        return io::Error::new(io::ErrorKind::ConnectionReset, format!("stream reset by server ({r:?})"));
-    }
-    io::Error::other(e)
+    Poll::Ready(Ok(()))
 }
 
 fn path_escape(s: &str) -> String {
@@ -197,9 +212,14 @@ impl Pool {
         }
         let (send, connection) = builder.handshake::<_, Bytes>(io).await.map_err(h2err)?;
         let c = self.connected(send.clone(), connection, activity, bdp);
-        if tokio::time::timeout(PREFACE_TIMEOUT, preface.wait()).await.is_err() {
+        let refused = match tokio::time::timeout(PREFACE_TIMEOUT, preface.wait()).await {
+            Ok(true) => None,
+            Ok(false) => Some(io::ErrorKind::UnexpectedEof),
+            Err(_) => Some(io::ErrorKind::TimedOut),
+        };
+        if let Some(kind) = refused {
             c.dead.set(true);
-            return Err(io::Error::new(io::ErrorKind::TimedOut, "grpc: no server preface"));
+            return Err(io::Error::new(kind, "grpc: no server preface"));
         }
         let l = lease(&c);
         *self.conn.borrow_mut() = Some(c);
@@ -230,7 +250,6 @@ impl Pool {
                     busy,
                     Some(activity),
                     bdp,
-                    false,
                 )
                 .await;
                 if let Err(e) = r {
@@ -388,25 +407,7 @@ impl GrpcStream {
     }
 
     fn poll_pending(&mut self, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        while !self.pending.is_empty() {
-            let Some(send) = self.send.as_mut() else {
-                return Poll::Ready(Err(io::ErrorKind::BrokenPipe.into()));
-            };
-            send.reserve_capacity(self.pending.len());
-            match ready!(send.poll_capacity(cx)) {
-                Some(Ok(n)) if n > 0 => {
-                    let chunk = self.pending.split_to(n.min(self.pending.len()));
-                    send.send_data(chunk, false).map_err(h2err)?;
-                }
-                Some(Ok(_)) => {
-                    cx.waker().wake_by_ref();
-                    return Poll::Pending;
-                }
-                Some(Err(e)) => return Poll::Ready(Err(h2err(e))),
-                None => return Poll::Ready(Err(io::ErrorKind::BrokenPipe.into())),
-            }
-        }
-        Poll::Ready(Ok(()))
+        poll_send(&mut self.send, &mut self.pending, cx, h2err)
     }
 }
 
@@ -1077,5 +1078,33 @@ mod tests {
                 drop(s); pool.reset(); server.abort();
             }
         }).await;
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_server_that_hangs_up_does_not_hold_the_pool() {
+        tokio::task::LocalSet::new()
+            .run_until(async {
+                let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+                let port = listener.local_addr().unwrap().port();
+                let server = tokio::task::spawn_local(async move {
+                    while let Ok((io, _)) = listener.accept().await {
+                        drop(io);
+                    }
+                });
+                let config = serde_json::json!({"outbounds": [{
+                    "protocol": "trojan",
+                    "settings": {"servers": [{"address": "127.0.0.1", "port": port, "password": "pw"}]},
+                    "streamSettings": {"network": "grpc"}
+                }]});
+                let p = rv_config::parse_subscription(&config.to_string()).unwrap().remove(0);
+                let out = p.outbounds.iter().find(|o| o.kind.is_proxy()).unwrap();
+                let rv_config::Network::Grpc(g) = &out.stream.network else { panic!() };
+                let pool = Pool::new(g, Dialer::new(&p, &out.stream, "127.0.0.1", port, None).unwrap(), "test.local".into());
+                let r = tokio::time::timeout(Duration::from_secs(2), pool.open()).await;
+                server.abort();
+                let Err(e) = r.expect("the pool waited for a preface that cannot come") else { panic!() };
+                assert_ne!(e.kind(), io::ErrorKind::TimedOut, "{e}");
+            })
+            .await;
     }
 }

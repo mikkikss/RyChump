@@ -9,11 +9,10 @@ use rv_config::{Outbound, Profile};
 use rv_plugin_abi::{conn, ev};
 use rv_vless::Address;
 use serde_json::{Value, json};
-use tokio::sync::mpsc;
 
 use super::instance::{Instance, drive};
 use super::res::{AppConn, AppStream, AppUdp, Res, encode_target};
-use super::{Ctx, Kind, Plugin};
+use super::{Ctx, Kind, Plugin, live};
 use crate::{BoxStream, Error};
 
 const READY_TIMEOUT: Duration = Duration::from_secs(20);
@@ -22,10 +21,25 @@ pub struct PluginOutbound {
     ctx: Rc<Ctx>,
     inst: RefCell<Weak<Instance>>,
     failed: RefCell<Option<(std::time::Instant, String)>>,
+    key: Option<live::Key>,
+    owner: Option<u64>,
+}
+
+impl Drop for PluginOutbound {
+    fn drop(&mut self) {
+        if let Some(i) = self.inst.borrow().upgrade() {
+            i.shared.owners.set(i.shared.owners.get().saturating_sub(1));
+            i.shared.wake.notify_one();
+        }
+    }
 }
 
 fn other(e: impl Into<String>) -> Error {
     Error::Io(io::Error::other(e.into()))
+}
+
+fn address(host: String) -> Address {
+    host.parse().map_or_else(|_| Address::Domain(host), Address::from_ip)
 }
 
 impl PluginOutbound {
@@ -43,7 +57,11 @@ impl PluginOutbound {
             ))
         })?;
         if plugin.manifest.kind == Kind::Transport {
-            return Err(Error::Config(format!("{} is a transport, not a protocol", plugin.manifest.name)));
+            return Err(Error::Config(crate::tr!(
+                "«{}» — это транспорт, а не протокол",
+                "“{}” is a transport, not a protocol",
+                plugin.manifest.name
+            )));
         }
         let norm = plugin.manifest.normalize(&plugin.manifest.settings, settings).map_err(Error::Config)?;
         let server = ob.kind.server().map(|(h, p)| (h.to_string(), p));
@@ -65,6 +83,7 @@ impl PluginOutbound {
             }
             _ => None,
         };
+        let key = live::key(&plugin, profile, ob, &Value::Object(norm.clone()));
         let s = json!({
             "protocol": protocol,
             "tag": ob.tag,
@@ -72,11 +91,13 @@ impl PluginOutbound {
             "global": plugin.grants().global,
             "server": server.as_ref().map(|(h, p)| json!({ "address": h, "port": p })),
             "transport": transport.is_some(),
+            "lang": crate::lang::code(),
         });
         Ok(Self {
             ctx: Rc::new(Ctx {
                 perms: plugin.permissions(),
-                user_hosts: plugin.manifest.hosts_in(&norm),
+                user_hosts: plugin.manifest.hosts_in(settings.as_object().unwrap_or(&serde_json::Map::new())),
+                default_hosts: plugin.manifest.hosts_in(&norm),
                 plugin,
                 settings: s.to_string().into_bytes(),
                 server,
@@ -88,6 +109,8 @@ impl PluginOutbound {
             }),
             inst: RefCell::new(Weak::new()),
             failed: RefCell::new(None),
+            key,
+            owner: live::owner(),
         })
     }
 
@@ -100,10 +123,7 @@ impl PluginOutbound {
         protect: Option<rv_net::Protect>,
     ) -> Result<Self, Error> {
         let plugin = super::for_transport(name).ok_or_else(|| {
-            Error::Unsupported(format!(
-                "network {name}: {}",
-                crate::lang::t("нужен плагин этого транспорта", "needs a plugin for this transport")
-            ))
+            Error::Unsupported(format!("{name}: {}", crate::lang::t("нужен плагин этого транспорта", "needs a plugin for this transport")))
         })?;
         let norm = plugin.manifest.normalize(&plugin.manifest.settings, &ob.stream.plugin_settings).map_err(Error::Config)?;
         let stream = plugin.manifest.carries == super::manifest::Carries::Stream;
@@ -117,11 +137,13 @@ impl PluginOutbound {
             "global": plugin.grants().global,
             "server": { "address": address, "port": port },
             "transport": stream,
+            "lang": crate::lang::code(),
         });
         Ok(Self {
             ctx: Rc::new(Ctx {
                 perms: plugin.permissions(),
-                user_hosts: plugin.manifest.hosts_in(&norm),
+                user_hosts: plugin.manifest.hosts_in(ob.stream.plugin_settings.as_object().unwrap_or(&serde_json::Map::new())),
+                default_hosts: plugin.manifest.hosts_in(&norm),
                 plugin,
                 settings: s.to_string().into_bytes(),
                 server: Some((address.to_string(), port)),
@@ -133,17 +155,14 @@ impl PluginOutbound {
             }),
             inst: RefCell::new(Weak::new()),
             failed: RefCell::new(None),
+            key: None,
+            owner: None,
         })
     }
 
     pub async fn open_stream(&self) -> Result<BoxStream, Error> {
         let (h, p) = self.ctx.server.clone().ok_or_else(|| other("transport without a server"))?;
-        let dest = match h.parse::<std::net::IpAddr>() {
-            Ok(std::net::IpAddr::V4(a)) => Address::Ipv4(a.octets()),
-            Ok(std::net::IpAddr::V6(a)) => Address::Ipv6(a.octets()),
-            Err(_) => Address::Domain(h),
-        };
-        self.open_conn(dest, p, conn::STREAM_TRANSPORT).await
+        self.open_conn(address(h), p, conn::STREAM_TRANSPORT).await
     }
 
     pub(super) fn open_dgram(&self) -> Result<DgramLink, Error> {
@@ -154,19 +173,13 @@ impl PluginOutbound {
             Ok(ip) => SocketAddr::new(ip, p),
             Err(_) => SocketAddr::from(([0, 0, 0, 0], p)),
         };
-        *u.target.borrow_mut() = encode_target(
-            &match h.parse::<std::net::IpAddr>() {
-                Ok(std::net::IpAddr::V4(a)) => Address::Ipv4(a.octets()),
-                Ok(std::net::IpAddr::V6(a)) => Address::Ipv6(a.octets()),
-                Err(_) => Address::Domain(h),
-            },
-            p,
-        );
+        *u.target.borrow_mut() = encode_target(&address(h), p);
         let id = inst.shared.table.borrow_mut().insert(Res::AppUdp(u.clone())).ok_or_else(|| other("plugin: too many sessions"))?;
         u.id.set(id);
         inst.shared.apps.set(inst.shared.apps.get() + 1);
         inst.shared.push(ev::OPEN, id, conn::DATAGRAM_TRANSPORT);
         self.ctx.plugin.diag.conns.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        self.ctx.plugin.diag.changed();
         Ok(DgramLink { shared: inst.shared.clone(), id, u, dest })
     }
 
@@ -174,9 +187,12 @@ impl PluginOutbound {
         &self.ctx.plugin
     }
 
-    fn instance(&self) -> Result<Rc<Instance>, Error> {
+    pub(super) fn instance(&self) -> Result<Rc<Instance>, Error> {
         if let Some(i) = self.inst.borrow().upgrade().filter(|i| !i.dead()) {
             return Ok(i);
+        }
+        if let Some(i) = self.key.as_ref().and_then(|k| live::find(k, self.owner)) {
+            return Ok(self.attach(i));
         }
         let p = &self.ctx.plugin;
         if !p.enabled() {
@@ -201,9 +217,11 @@ impl PluginOutbound {
         match Instance::start(self.ctx.clone(), true) {
             Ok(i) => {
                 tokio::task::spawn_local(drive(i.clone()));
-                *self.inst.borrow_mut() = Rc::downgrade(&i);
+                if let (Some(key), Some(owner)) = (self.key, self.owner) {
+                    live::publish(key, owner, &i);
+                }
                 self.failed.borrow_mut().take();
-                Ok(i)
+                Ok(self.attach(i))
             }
             Err(e) => {
                 let e = format!("{}: {e}", p.manifest.name);
@@ -214,9 +232,21 @@ impl PluginOutbound {
         }
     }
 
+    fn attach(&self, i: Rc<Instance>) -> Rc<Instance> {
+        i.shared.owners.set(i.shared.owners.get() + 1);
+        *self.inst.borrow_mut() = Rc::downgrade(&i);
+        i
+    }
+
     pub async fn connect(&self, dest: Address, port: u16) -> Result<BoxStream, Error> {
         if self.ctx.plugin.manifest.kind == Kind::Tunnel {
-            return super::tun::connect(self, dest, port).await;
+            if let (None, Some(key)) = (self.owner, &self.key)
+                && live::find(key, None).is_none()
+                && let Some(r) = live::connect(key, &dest, port).await
+            {
+                return r;
+            }
+            return super::tun::connect(self.instance()?, dest, port).await;
         }
         self.open_conn(dest, port, conn::TCP).await
     }
@@ -230,10 +260,14 @@ impl PluginOutbound {
         let stream = AppStream { conn: c.clone() };
         inst.shared.push(ev::OPEN, h, kind);
         self.ctx.plugin.diag.conns.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        self.ctx.plugin.diag.changed();
         match tokio::time::timeout(READY_TIMEOUT, c.wait_ready()).await {
             Ok(Ok(())) => Ok(Box::new(stream)),
-            Ok(Err(e)) => Err(Error::Io(io::Error::new(io::ErrorKind::ConnectionRefused, e))),
-            Err(_) => Err(Error::Io(io::Error::new(io::ErrorKind::TimedOut, "plugin did not connect in 20 s"))),
+            Ok(Err(e)) => Err(Error::Io(io::Error::other(e))),
+            Err(_) => Err(Error::Io(io::Error::new(
+                io::ErrorKind::TimedOut,
+                crate::lang::t("плагин не подключился за 20 с", "the plugin didn't connect in 20 s"),
+            ))),
         }
     }
 
@@ -253,18 +287,14 @@ impl PluginOutbound {
         }
     }
 
-    pub(super) fn instance_for_tun(&self) -> Result<Rc<Instance>, Error> {
-        self.instance()
-    }
-
-    pub async fn udp_session(
+    pub(crate) async fn udp_session(
         &self,
         first: (SocketAddr, Vec<u8>),
-        rx: &mut mpsc::Receiver<(SocketAddr, Vec<u8>)>,
+        rx: &mut crate::UdpIn<'_>,
         reply: &dyn Fn(SocketAddr, &[u8]),
     ) -> Result<(), Error> {
         if self.ctx.plugin.manifest.kind == Kind::Tunnel {
-            return super::tun::udp_session(self, first, rx, reply).await;
+            return super::tun::udp_session(self.instance()?, first, rx, reply).await;
         }
         let inst = self.instance()?;
         let u = AppUdp::new(&inst.shared);
@@ -274,6 +304,9 @@ impl PluginOutbound {
         impl Drop for Session {
             fn drop(&mut self) {
                 self.0.apps.set(self.0.apps.get().saturating_sub(1));
+                if self.0.apps.get() == 0 {
+                    self.0.wake.notify_one();
+                }
                 if self.0.table.borrow_mut().remove(self.1).is_some() {
                     self.0.push(ev::CLOSED, self.1, 0);
                 }
@@ -282,7 +315,9 @@ impl PluginOutbound {
         inst.shared.apps.set(inst.shared.apps.get() + 1);
         let _session = Session(inst.shared.clone(), h);
         inst.shared.push(ev::OPEN, h, conn::UDP);
-        u.deliver(first.0, &first.1);
+        if u.deliver(first.0, &first.1) {
+            rv_stats::add(rv_stats::Slot::VpnUp, first.1.len() as u64);
+        }
         drop(inst);
         let idle = tokio::time::sleep(crate::UDP_IDLE);
         tokio::pin!(idle);
@@ -291,7 +326,9 @@ impl PluginOutbound {
             tokio::select! {
                 p = rx.recv() => {
                     let Some((dst, data)) = p else { return Ok(()) };
-                    u.deliver(dst, &data);
+                    if u.deliver(dst, &data) {
+                        rv_stats::add(rv_stats::Slot::VpnUp, data.len() as u64);
+                    }
                     crate::udp_touch(&mut last, idle.as_mut(), crate::UDP_IDLE);
                 }
                 _ = u.notify.notified() => {
@@ -305,7 +342,11 @@ impl PluginOutbound {
                     }
                     crate::udp_touch(&mut last, idle.as_mut(), crate::UDP_IDLE);
                 }
-                _ = &mut idle => return Ok(()),
+                _ = &mut idle => {
+                    if crate::udp_expired(last, idle.as_mut(), crate::UDP_IDLE) {
+                        return Ok(());
+                    }
+                }
             }
         }
     }
@@ -327,6 +368,9 @@ impl DgramLink {
 impl Drop for DgramLink {
     fn drop(&mut self) {
         self.shared.apps.set(self.shared.apps.get().saturating_sub(1));
+        if self.shared.apps.get() == 0 {
+            self.shared.wake.notify_one();
+        }
         if self.shared.table.borrow_mut().remove(self.id).is_some() {
             self.shared.push(ev::CLOSED, self.id, 0);
         }

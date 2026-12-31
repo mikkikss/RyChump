@@ -1,4 +1,5 @@
 use ring::rand::{SecureRandom, SystemRandom};
+pub use rv_xhttp::h3::{get_varint, put_varint};
 
 pub const FRAME_TCP_REQUEST: u64 = 0x401;
 const PAD_CHARS: &[u8] = b"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
@@ -15,28 +16,6 @@ pub fn padding(min: usize, max: usize) -> Vec<u8> {
     let _ = SystemRandom::new().fill(&mut b);
     b.iter_mut().for_each(|x| *x = PAD_CHARS[*x as usize % PAD_CHARS.len()]);
     b
-}
-
-pub fn put_varint(o: &mut Vec<u8>, v: u64) {
-    match v {
-        0..=63 => o.push(v as u8),
-        64..=16383 => o.extend_from_slice(&((v as u16) | 0x4000).to_be_bytes()),
-        16384..=1073741823 => o.extend_from_slice(&((v as u32) | 0x8000_0000).to_be_bytes()),
-        _ => o.extend_from_slice(&(v | 0xc000_0000_0000_0000).to_be_bytes()),
-    }
-}
-
-pub fn get_varint(b: &[u8]) -> Option<(u64, usize)> {
-    let first = *b.first()?;
-    let len = 1usize << (first >> 6);
-    if b.len() < len {
-        return None;
-    }
-    let mut v = (first & 0x3f) as u64;
-    for &x in &b[1..len] {
-        v = (v << 8) | x as u64;
-    }
-    Some((v, len))
 }
 
 pub fn tcp_request(addr: &str) -> Vec<u8> {
@@ -110,37 +89,56 @@ pub fn parse_udp(b: &[u8]) -> Option<UdpMessage<'_>> {
     Some(UdpMessage { session, packet, frag, frags, addr, data: &b[i + alen as usize..] })
 }
 
-pub fn udp_datagrams(session: u32, addr: &str, data: &[u8], max: usize) -> Vec<Vec<u8>> {
+#[derive(Default)]
+pub struct UdpDestination {
+    last: Option<std::net::SocketAddr>,
+    text: String,
+}
+
+impl UdpDestination {
+    pub fn format(&mut self, dst: std::net::SocketAddr) -> &str {
+        use std::fmt::Write;
+        if self.last != Some(dst) {
+            self.text.clear();
+            write!(self.text, "{dst}").unwrap();
+            self.last = Some(dst);
+        }
+        &self.text
+    }
+}
+
+pub fn udp_datagrams(session: u32, addr: &str, data: &[u8], max: usize) -> impl ExactSizeIterator<Item = Vec<u8>> {
     let h = UdpMessage::header_len(addr);
-    if h + data.len() <= max {
-        let mut o = Vec::with_capacity(h + data.len());
-        UdpMessage { session, packet: 0, frag: 0, frags: 1, addr, data }.encode(&mut o);
-        return vec![o];
-    }
     let room = max.saturating_sub(h);
-    if room == 0 {
-        return Vec::new();
-    }
-    let count = data.len().div_ceil(room);
-    if count > 255 {
-        return Vec::new();
-    }
-    let packet = (random_u32() % 0xffff) as u16 + 1;
-    data.chunks(room)
-        .enumerate()
-        .map(|(i, c)| {
-            let mut o = Vec::with_capacity(h + c.len());
-            UdpMessage { session, packet, frag: i as u8, frags: count as u8, addr, data: c }.encode(&mut o);
-            o
-        })
-        .collect()
+    let count = if h + data.len() <= max {
+        1
+    } else if room == 0 {
+        0
+    } else {
+        let n = data.len().div_ceil(room);
+        if n <= 255 { n } else { 0 }
+    };
+    let packet = if count > 1 { (random_u32() % 0xffff) as u16 + 1 } else { 0 };
+    (0..count).map(move |i| {
+        let start = i * room;
+        let part = &data[start..(start + room).min(data.len())];
+        let mut o = Vec::with_capacity(h + part.len());
+        UdpMessage { session, packet, frag: i as u8, frags: count as u8, addr, data: part }.encode(&mut o);
+        o
+    })
+}
+
+const PARTIAL_MAX: usize = 4;
+
+struct Partial {
+    packet: u16,
+    frags: Vec<Option<Vec<u8>>>,
+    got: usize,
 }
 
 #[derive(Default)]
 pub struct Defragger {
-    packet: u16,
-    frags: Vec<Option<Vec<u8>>>,
-    got: usize,
+    partial: std::collections::VecDeque<Partial>,
 }
 
 impl Defragger {
@@ -151,22 +149,29 @@ impl Defragger {
         if m.frag >= m.frags {
             return None;
         }
-        if m.packet != self.packet || m.frags as usize != self.frags.len() {
-            self.packet = m.packet;
-            self.frags = vec![None; m.frags as usize];
-            self.got = 0;
-        }
-        let slot = &mut self.frags[m.frag as usize];
+        let at = match self.partial.iter().position(|p| p.packet == m.packet) {
+            Some(i) if self.partial[i].frags.len() == m.frags as usize => i,
+            old => {
+                if let Some(i) = old {
+                    self.partial.remove(i);
+                } else if self.partial.len() == PARTIAL_MAX {
+                    self.partial.pop_front();
+                }
+                self.partial.push_back(Partial { packet: m.packet, frags: vec![None; m.frags as usize], got: 0 });
+                self.partial.len() - 1
+            }
+        };
+        let p = &mut self.partial[at];
+        let slot = &mut p.frags[m.frag as usize];
         if slot.is_none() {
             *slot = Some(m.data.to_vec());
-            self.got += 1;
+            p.got += 1;
         }
-        if self.got == self.frags.len() {
-            self.got = 0;
-            let parts = std::mem::take(&mut self.frags);
-            return Some(std::borrow::Cow::Owned(parts.into_iter().flatten().flatten().collect()));
+        if p.got < p.frags.len() {
+            return None;
         }
-        None
+        let done = self.partial.remove(at)?;
+        Some(std::borrow::Cow::Owned(done.frags.into_iter().flatten().flatten().collect()))
     }
 }
 
@@ -228,9 +233,40 @@ mod tests {
     }
 
     #[test]
+    fn udp_destination_follows_address_and_port_changes() {
+        let mut dst = UdpDestination::default();
+        for addr in ["192.0.2.1:53", "192.0.2.1:53", "192.0.2.1:443", "[2001:db8::1]:443", "192.0.2.1:53"] {
+            let text = dst.format(addr.parse().unwrap());
+            let d = udp_datagrams(1, text, b"x", 1200).next().unwrap();
+            assert_eq!(parse_udp(&d).unwrap().addr, addr);
+        }
+    }
+
+    #[test]
+    fn udp_datagram_limits_and_wire_format() {
+        let addr = "1.2.3.4:53";
+        let h = UdpMessage::header_len(addr);
+        let wire: Vec<_> = udp_datagrams(7, addr, b"abc", h + 3).collect();
+        assert_eq!(wire, [b"\x00\x00\x00\x07\x00\x00\x00\x01\x0a1.2.3.4:53abc"]);
+        assert_eq!(udp_datagrams(7, addr, &[], h).len(), 1);
+        assert_eq!(udp_datagrams(7, addr, &[], h - 1).len(), 0);
+        assert_eq!(udp_datagrams(7, addr, b"x", h).len(), 0);
+        assert_eq!(udp_datagrams(7, addr, &[1; 256], h + 1).len(), 0);
+        let mut packet = None;
+        let fragments = udp_datagrams(7, addr, &[1; 255], h + 1);
+        assert_eq!(fragments.len(), 255);
+        for (i, d) in fragments.enumerate() {
+            let m = parse_udp(&d).unwrap();
+            assert_ne!(m.packet, 0);
+            assert_eq!(m.packet, *packet.get_or_insert(m.packet));
+            assert_eq!((m.frag, m.frags, m.data), (i as u8, 255, &[1][..]));
+        }
+    }
+
+    #[test]
     fn udp_fragments_roundtrip() {
         let data: Vec<u8> = (0..3000u32).map(|i| i as u8).collect();
-        let dgs = udp_datagrams(7, "1.2.3.4:53", &data, 1200);
+        let dgs: Vec<_> = udp_datagrams(7, "1.2.3.4:53", &data, 1200).collect();
         assert_eq!(dgs.len(), 3);
         let mut d = Defragger::default();
         let mut out = None;
@@ -240,8 +276,26 @@ mod tests {
             out = d.feed(&m).or(out);
         }
         assert_eq!(out.unwrap(), data);
-        let one = udp_datagrams(1, "[::1]:443", b"x", 1200);
-        let m = parse_udp(&one[0]).unwrap();
+        let one = udp_datagrams(1, "[::1]:443", b"x", 1200).next().unwrap();
+        let m = parse_udp(&one).unwrap();
         assert_eq!((m.addr, m.data, m.frags), ("[::1]:443", &b"x"[..], 1));
+    }
+
+    #[test]
+    fn fragments_of_neighbouring_packets_may_interleave() {
+        let mut d = Defragger::default();
+        let mut feed = |packet, frag, data: &[u8]| {
+            d.feed(&UdpMessage { session: 1, packet, frag, frags: 2, addr: "1.2.3.4:443", data }).map(|p| p.into_owned())
+        };
+        assert_eq!(feed(10, 0, b"AAA"), None);
+        assert_eq!(feed(11, 1, b"bbb"), None);
+        assert_eq!(feed(10, 1, b"aaa").unwrap(), b"AAAaaa");
+        assert_eq!(feed(11, 0, b"BBB").unwrap(), b"BBBbbb");
+        for packet in 20..20 + PARTIAL_MAX as u16 + 1 {
+            assert_eq!(feed(packet, 0, b"x"), None);
+        }
+        assert_eq!(feed(20, 1, b"y"), None);
+        assert_eq!(feed(22, 1, b"y").unwrap(), b"xy");
+        assert_eq!(d.partial.len(), PARTIAL_MAX - 1);
     }
 }

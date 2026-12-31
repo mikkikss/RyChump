@@ -76,6 +76,25 @@ fn modules_with_foreign_imports_or_missing_exports_are_refused() {
 }
 
 #[test]
+fn update_keeps_denied_permissions() {
+    let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let m = manifest(json!({ "id": "dev.rynet.deny", "permissions": { "net_lan": true } }));
+    let wasm = module(
+        &format!(
+            r#"{EXPORTS} (func (export "rn_init") (result i32) i32.const 0) (func (export "rn_event") (param i32 i32 i32) (result i32) i32.const 0)"#
+        ),
+        &m,
+    );
+    let dir = fresh_dir();
+    assert!(init(&dir).is_empty());
+    install(&wasm, vec!["net_lan".into()]).unwrap();
+    assert!(!by_id("dev.rynet.deny").unwrap().permissions().net_lan);
+    install(&wasm, Vec::new()).unwrap();
+    assert!(!by_id("dev.rynet.deny").unwrap().permissions().net_lan);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn rnp_files_install_and_foreign_or_newer_ones_are_refused() {
     let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let m = manifest(json!({ "id": "dev.rynet.rnp" }));
@@ -101,7 +120,7 @@ fn rnp_files_install_and_foreign_or_newer_ones_are_refused() {
 
     let mut newer = rnp.clone();
     newer[7] = rv_plugin_abi::FILE_VERSION + 1;
-    assert!(inspect(&newer).unwrap_err().contains("update ryNet"));
+    assert!(inspect(&newer).unwrap_err().contains("обновите приложение"));
     assert!(inspect(b"PK\x03\x04 not a plugin").unwrap_err().contains(".rnp"));
     let mut torn = rnp.clone();
     torn.remove(4);
@@ -115,6 +134,23 @@ fn install_wat(body: &str, extra: Value) -> Arc<Plugin> {
     let m = manifest(extra);
     install(&module(body, &m), Vec::new()).unwrap();
     by_id(m["id"].as_str().unwrap()).unwrap()
+}
+
+#[test]
+fn plugin_routes_are_kept_only_with_the_permission() {
+    let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let list = r#"["10.50.0.0/16","bad","fd7a:115c:a1e0::/48"]"#;
+    let data: String = list.bytes().map(|b| format!("\\{b:02x}")).collect();
+    let body = format!(
+        r#"(import "rynet" "routes" (func $routes (param i32 i32) (result i32))) {EXPORTS} (data (i32.const 1024) "{data}") (func (export "rn_init") (result i32) (drop (call $routes (i32.const 1024) (i32.const {}))) i32.const 0) (func (export "rn_event") (param i32 i32 i32) (result i32) i32.const 0)"#,
+        list.len()
+    );
+    let p = install_wat(&body, json!({ "id": "dev.rynet.routes", "permissions": { "routes": true } }));
+    instance::Instance::start(Rc::new(Ctx::offline(p.clone())), true).unwrap();
+    assert_eq!(p.routes(), ["10.50.0.0/16", "fd7a:115c:a1e0::/48"]);
+    let q = install_wat(&body, json!({ "id": "dev.rynet.noroutes" }));
+    instance::Instance::start(Rc::new(Ctx::offline(q.clone())), true).unwrap();
+    assert!(q.routes().is_empty());
 }
 
 #[test]
@@ -132,7 +168,7 @@ fn a_plugin_stuck_in_a_loop_runs_out_of_fuel_and_its_connections_fail() {
         let proxy = Proxy::build(&prof, "proxy", None).unwrap();
         proxy.connect(rv_vless::Address::Domain("example.com".into()), 80).await.err().unwrap().to_string()
     });
-    assert!(e.contains("crashed") && e.contains("fuel"), "{e}");
+    assert!(e.contains("завершился со сбоем") && e.contains("fuel"), "{e}");
     assert!(t0.elapsed() < Duration::from_secs(10), "fuel stops it quickly: {:?}", t0.elapsed());
     assert_eq!(p.diag.traps.load(Relaxed), 1);
 }
@@ -180,6 +216,84 @@ fn memory_is_capped_by_the_permission() {
 }
 
 #[test]
+fn checks_reuse_the_running_tunnel() {
+    use crate::engine::Engine;
+    use crate::ping::{Mode, ping_with};
+
+    let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let plugin = install_wat(
+        &format!(
+            r#"{EXPORTS} (func (export "rn_init") (result i32) i32.const 0) (func (export "rn_event") (param i32 i32 i32) (result i32) i32.const 0)"#
+        ),
+        json!({ "kind": "tunnel" }),
+    );
+    let server = |port| profile("watproto", json!({ "address": "203.0.113.1", "port": port }));
+    let probe = |p: rv_config::Profile| async move {
+        let err = ping_with(&p, Mode::Proxy, None, Duration::from_millis(100)).await.unwrap_err();
+        assert!(matches!(err, crate::Error::Io(ref e) if e.kind() == std::io::ErrorKind::TimedOut), "{err}");
+    };
+    let away = |p| async move { tokio::task::spawn_blocking(move || run(probe(p))).await.unwrap() };
+    let starts = || plugin.diag.starts.load(Relaxed);
+    let up = |e: &Engine| {
+        let Proxy::Plugin(o) = &*e.default_proxy().unwrap() else { panic!() };
+        o.instance().unwrap()
+    };
+    run(async {
+        let p = server(443);
+        let first = Engine::new(&p, &Default::default(), None, &Default::default()).unwrap();
+        let old = up(&first);
+        let n = starts();
+        away(p.clone()).await;
+        probe(p.clone()).await;
+        assert_eq!(starts(), n, "a check from any thread goes through the running tunnel");
+        away(server(444)).await;
+        assert_eq!(starts(), n + 1, "another server is checked on its own");
+
+        let second = Engine::new(&p, &Default::default(), None, &Default::default()).unwrap();
+        let new = up(&second);
+        assert!(!Rc::ptr_eq(&old, &new) && old.dead(), "a restarted engine takes the key over");
+        let n = starts();
+        away(p.clone()).await;
+        assert_eq!(starts(), n);
+
+        drop((first, second, old));
+        tokio::time::sleep(Duration::from_millis(1300)).await;
+        assert!(new.dead(), "nobody holds the tunnel any more");
+        away(p).await;
+        assert_eq!(starts(), n + 1);
+    });
+}
+
+#[test]
+fn chains_share_one_tunnel() {
+    let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let plugin = install_wat(
+        &format!(
+            r#"{EXPORTS} (func (export "rn_init") (result i32) i32.const 0) (func (export "rn_event") (param i32 i32 i32) (result i32) i32.const 0)"#
+        ),
+        json!({ "kind": "tunnel" }),
+    );
+    let exit = |tag: &str| {
+        json!({ "tag": tag, "protocol": "socks", "settings": { "servers": [{ "address": "203.0.113.9", "port": 1080 }] },
+            "streamSettings": { "sockopt": { "dialerProxy": "entry" } } })
+    };
+    let text = json!({ "outbounds": [exit("a"), exit("b"),
+        { "tag": "entry", "protocol": "watproto", "settings": { "address": "203.0.113.1", "port": 443 } }] });
+    let p = rv_config::parse_subscription(&text.to_string()).unwrap().remove(0);
+    run(async {
+        let n = plugin.diag.starts.load(Relaxed);
+        let building = live::engine();
+        let both = ["a", "b"].map(|t| Proxy::build(&p, t, None).unwrap());
+        drop(building);
+        for x in &both {
+            let r = tokio::time::timeout(Duration::from_millis(100), x.connect(rv_vless::Address::Ipv4([1, 1, 1, 1]), 80)).await;
+            assert!(r.is_err());
+        }
+        assert_eq!(plugin.diag.starts.load(Relaxed), n + 1);
+    });
+}
+
+#[test]
 fn protocols_need_an_enabled_plugin() {
     let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
     install_wat(
@@ -196,6 +310,55 @@ fn protocols_need_an_enabled_plugin() {
     let other = profile("nobodyproto", json!({ "address": "203.0.113.1", "port": 443 }));
     assert!(Proxy::build(&other, "proxy", None).is_err());
     assert!(other.main_outbound().unwrap().kind.is_proxy(), "still a server, just not usable yet");
+}
+
+#[test]
+fn another_process_installing_toggling_and_removing_is_picked_up() {
+    let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let body = format!(
+        r#"{EXPORTS} (func (export "rn_init") (result i32) i32.const 0) (func (export "rn_event") (param i32 i32 i32) (result i32) i32.const 0)"#
+    );
+    let m = manifest(json!({ "id": "dev.rynet.hot", "protocols": ["hotproto"] }));
+    let other = fresh_dir();
+    assert!(init(&other).is_empty());
+    install(&module(&body, &m), Vec::new()).unwrap();
+    let dir = fresh_dir();
+    assert!(init(&dir).is_empty());
+    assert!(for_protocol("hotproto").is_none());
+    let wait = || std::thread::sleep(RESCAN + std::time::Duration::from_millis(50));
+    for f in ["dev.rynet.hot.wasm", "dev.rynet.hot.json"] {
+        std::fs::copy(other.join(f), dir.join(f)).unwrap();
+    }
+    wait();
+    let p = for_protocol("hotproto").expect("installed by the other process");
+    let off = Grants { enabled: false, ..p.grants() };
+    write_grants(&dir, "dev.rynet.hot", &off).unwrap();
+    wait();
+    assert!(for_protocol("hotproto").is_none(), "turned off by the other process");
+    assert!(Arc::ptr_eq(&p, &by_id("dev.rynet.hot").unwrap()), "the loaded module is kept, only the grants are reread");
+    std::fs::remove_file(dir.join("dev.rynet.hot.wasm")).unwrap();
+    wait();
+    assert!(by_id("dev.rynet.hot").is_none(), "removed by the other process");
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::remove_dir_all(&other);
+}
+
+#[test]
+fn counters_from_the_vpn_process_reach_the_screen() {
+    let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let p = install_wat(
+        &format!(
+            r#"{EXPORTS} (func (export "rn_init") (result i32) i32.const 0) (func (export "rn_event") (param i32 i32 i32) (result i32) i32.const 0)"#
+        ),
+        json!({ "id": "dev.rynet.count" }),
+    );
+    p.diag.conns.fetch_add(5, Relaxed);
+    p.diag.changed();
+    let dir = p.dir.clone().unwrap();
+    assert!(init(&dir).is_empty());
+    let fresh = by_id("dev.rynet.count").unwrap();
+    assert!(!Arc::ptr_eq(&p, &fresh));
+    assert_eq!(fresh.summary()["diag"]["connections"], 5);
 }
 
 fn testplug() -> Option<Vec<u8>> {
@@ -321,7 +484,7 @@ fn permissions_keep_plugins_off_the_local_network() {
         let prof = profile("rntest", json!({ "address": "localhost", "port": port }));
         let proxy = Proxy::build(&prof, "proxy", None).unwrap();
         let e = roundtrip(&proxy, port, b"x").await.unwrap_err();
-        assert!(e.contains("local address"), "{e}");
+        assert!(e.contains("local address") || e.contains("локальный адрес"), "{e}");
         let prof = profile("rntest", json!({ "address": "127.0.0.1", "port": port }));
         let proxy = Proxy::build(&prof, "proxy", None).unwrap();
         assert_eq!(roundtrip(&proxy, port, b"ok").await.unwrap(), b"ok");
@@ -343,6 +506,66 @@ fn plugin_links_become_servers() {
     let rv_config::OutboundKind::Plugin { protocol, settings } = &ob.kind else { panic!("{:?}", ob.kind) };
     assert_eq!((protocol.as_str(), settings["mode"].as_str()), ("rntest", Some("pump")));
     assert!(matches!(ps[1].main_outbound().unwrap().kind, rv_config::OutboundKind::Vless(_)));
+}
+
+#[test]
+fn a_plugin_changes_an_added_subscription() {
+    let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    if with_testplug(Vec::new()).is_none() {
+        return;
+    }
+    let id = "dev.rynet.test";
+    let ask = |hwid: Value, text: &str| {
+        let arg = json!({ "id": id, "hwid": hwid, "url": "https://user@Sub.example:8443/x?y", "title": "Panel", "text": text });
+        call("subscription", &arg, None)
+    };
+    let links = "rntest://a.example:1#A\nrntest://b.example:1#skip\nrntest://c.example:1#C";
+    let v = ask(json!("abc"), links).unwrap();
+    assert_eq!(v["links"], "rntest://a.example:1#A\nrntest://c.example:1#C\nrntest://abc:1#hwid");
+    assert_eq!(v["title"], "Panel +");
+    use base64::Engine;
+    let packed = base64::engine::general_purpose::STANDARD.encode(links);
+    assert_eq!(ask(json!("abc"), &packed).unwrap()["links"], v["links"], "a base64 list reaches the plugin as plain text");
+    assert_eq!(ask(Value::Null, "rntest://a.example:1#A").unwrap()["links"], "rntest://a.example:1#A");
+    set_global(id, &json!({ "hwid": "mine" })).unwrap();
+    assert_eq!(ask(json!("abc"), "").unwrap()["links"], "rntest://mine:1#hwid", "the plugin's own value wins");
+    let e = ask(Value::Null, "rntest://a.example:1#fail").unwrap_err();
+    assert!(e.contains("Test") && e.contains("refused on purpose"), "{e}");
+    let own = call("servers", &json!({ "id": id, "hwid": "abc" }), None).unwrap();
+    assert_eq!(own["title"], "Own");
+    set_enabled(id, false).unwrap();
+    assert!(ask(Value::Null, links).unwrap().is_null(), "a plugin that is off leaves the subscription alone");
+    remove(id).unwrap();
+    assert!(ask(Value::Null, links).unwrap().is_null(), "a removed plugin leaves the subscription alone");
+}
+
+#[test]
+fn hwid_goes_only_to_a_plugin_that_asks_for_it() {
+    let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let fill = |fields: Value, global: Value| {
+        let m: Manifest = serde_json::from_value(manifest(json!({ "global": fields }))).unwrap();
+        let mut g = global.as_object().unwrap().clone();
+        m.fill_hwid(&mut g, Some(" abc "));
+        Value::Object(g)
+    };
+    let field = |key: &str, ty: &str| json!([{ "key": key, "type": ty }]);
+    assert_eq!(fill(field("hwid", "text"), json!({})), json!({ "hwid": "abc" }));
+    assert_eq!(fill(field("hwid", "secret"), json!({ "hwid": " " })), json!({ "hwid": "abc" }));
+    assert_eq!(fill(field("hwid", "text"), json!({ "hwid": "own" })), json!({ "hwid": "own" }));
+    assert_eq!(fill(field("token", "text"), json!({})), json!({}));
+    assert_eq!(fill(field("hwid", "bool"), json!({})), json!({}));
+}
+
+#[test]
+fn a_subscription_plugin_needs_no_protocol_but_needs_the_export() {
+    let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let base = r#"(memory (export "memory") 1) (func (export "rn_init") (result i32) i32.const 0) (func (export "rn_event") (param i32 i32 i32) (result i32) i32.const 0)"#;
+    let serve = r#"(func (export "rn_servers") (result i32) i32.const 0)"#;
+    let only = manifest(json!({ "protocols": [], "subscriptions": true }));
+    load(&module(&format!("{base} {serve}"), &only)).unwrap();
+    assert!(load(&module(base, &only)).unwrap_err().contains("rn_servers"));
+    let nothing = manifest(json!({ "protocols": [] }));
+    assert!(load(&module(base, &nothing)).unwrap_err().contains("at least one protocol"));
 }
 
 #[test]
@@ -534,6 +757,67 @@ fn amneziawg_talks_to_amneziawg_go() {
     assert_eq!(p.diag.traps.load(Relaxed), 0, "{}", logs("dev.rynet.amneziawg"));
 }
 
+#[test]
+fn wireguard_tunnel_survives_checks_and_a_foreign_session() {
+    let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let Ok(cfg) = std::env::var("RYNET_AWG") else {
+        eprintln!("skipped: RYNET_AWG is not set");
+        return;
+    };
+    let cfg: Value = serde_json::from_str(&cfg).unwrap();
+    let dir = fresh_dir();
+    assert!(init(&dir).is_empty());
+    install(&plugin_file("awg").expect("plugin awg is not built"), Vec::new()).unwrap();
+    let server = |mtu: u32| {
+        profile(
+            "wireguard",
+            json!({ "server": cfg["server"], "server_port": cfg["wg_port"], "private_key": cfg["client_private"], "peer_public_key": cfg["server_public"],
+                "pre_shared_key": cfg["psk"], "local_address": ["10.7.0.2/32"], "dns": ["10.7.0.1"], "mtu": mtu }),
+        )
+    };
+    async fn echo(s: &mut crate::BoxStream, n: u8) -> Duration {
+        let t = std::time::Instant::now();
+        s.write_all(&[n; 100]).await.unwrap();
+        let mut got = [0u8; 100];
+        tokio::time::timeout(Duration::from_secs(60), s.read_exact(&mut got)).await.expect("the tunnel hangs").unwrap();
+        assert_eq!(got, [n; 100]);
+        t.elapsed()
+    }
+    let dest = || rv_vless::Address::Ipv4([10, 7, 0, 1]);
+    let away = |p: rv_config::Profile| async move {
+        tokio::task::spawn_blocking(move || {
+            run(async {
+                let proxy = Proxy::build(&p, "proxy", None).unwrap();
+                let mut s = proxy.connect(rv_vless::Address::Ipv4([10, 7, 0, 1]), 7).await.unwrap();
+                echo(&mut s, 9).await;
+                let big: Vec<u8> = (0..1_000_000u32).map(|i| (i % 239) as u8).collect();
+                let (mut r, mut w) = tokio::io::split(s);
+                let mut got = vec![0u8; big.len()];
+                let (a, b) = tokio::join!(w.write_all(&big), r.read_exact(&mut got));
+                a.unwrap();
+                b.unwrap();
+                assert!(got == big);
+            })
+        })
+        .await
+        .unwrap()
+    };
+    run(async {
+        let building = live::engine();
+        let proxy = Proxy::build(&server(1420), "proxy", None).unwrap();
+        drop(building);
+        let mut s = proxy.connect(dest(), 7).await.unwrap();
+        echo(&mut s, 1).await;
+        away(server(1420)).await;
+        let quick = echo(&mut s, 2).await;
+        assert!(quick < Duration::from_secs(1), "the check moved the session: {quick:?}");
+        away(server(1400)).await;
+        let healed = echo(&mut s, 3).await;
+        eprintln!("after a foreign session: {healed:?}");
+        assert!(healed < Duration::from_secs(45), "{healed:?}");
+    });
+}
+
 async fn obfs_echo_server(tls: bool) -> u16 {
     let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = l.local_addr().unwrap().port();
@@ -720,4 +1004,156 @@ fn wireguard_rides_a_turn_relay() {
     for id in ["dev.rynet.turn", "dev.rynet.amneziawg"] {
         assert_eq!(by_id(id).unwrap().diag.traps.load(Relaxed), 0, "{}", logs(id));
     }
+}
+
+#[test]
+fn warp_registers_and_reaches_cloudflare() {
+    let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    if std::env::var("RYNET_WARP_LIVE").is_err() {
+        eprintln!("skipped: RYNET_WARP_LIVE is not set");
+        return;
+    }
+    let dir = fresh_dir();
+    assert!(init(&dir).is_empty());
+    install(&plugin_file("warp").expect("plugin warp is not built"), Vec::new()).unwrap();
+    let mut g = json!({});
+    for (env, key) in [("RYNET_WARP_MASK", "mask"), ("RYNET_WARP_ENDPOINT", "endpoint"), ("RYNET_WARP_PORT", "port")] {
+        if let Ok(v) = std::env::var(env) {
+            g[key] = json!(v);
+        }
+    }
+    set_global("dev.rynet.warp", &g).unwrap();
+    let v = provider::servers("dev.rynet.warp", &Value::Null).unwrap_or_else(|e| panic!("{e}\n{}", logs("dev.rynet.warp")));
+    let link = v["links"].as_str().unwrap().lines().next().unwrap().to_string();
+    let (_, ob) = outbound::parse_link(&link).expect("the warp link parses");
+    let kv = std::fs::read(dir.join("dev.rynet.warp.kv.json")).unwrap();
+    assert!(!kv.windows(7).any(|w| w == b"private") || !seal::sealing(), "the device key is sealed on disk");
+    run(async {
+        let proxy = Proxy::build(&profile("warp", ob["settings"].clone()), "proxy", None).unwrap();
+        let t0 = std::time::Instant::now();
+        let mut s = proxy
+            .connect(rv_vless::Address::Domain("www.cloudflare.com".into()), 80)
+            .await
+            .unwrap_or_else(|e| panic!("warp: {e}\n{}", logs("dev.rynet.warp")));
+        s.write_all(b"GET /cdn-cgi/trace HTTP/1.1\r\nHost: www.cloudflare.com\r\nConnection: close\r\n\r\n").await.unwrap();
+        let mut body = Vec::new();
+        tokio::time::timeout(Duration::from_secs(20), s.read_to_end(&mut body)).await.expect("trace in 20 s").unwrap();
+        let text = String::from_utf8_lossy(&body);
+        eprintln!(
+            "warp: trace in {:?}\n{}",
+            t0.elapsed(),
+            text.lines().filter(|l| l.starts_with("warp=") || l.starts_with("colo=")).collect::<Vec<_>>().join(" ")
+        );
+        assert!(text.contains("warp=on") || text.contains("warp=plus"), "{text}");
+    });
+}
+
+#[test]
+fn mullvad_signs_in_and_lists_servers_from_a_mock_api() {
+    let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(file) = std::env::var_os("RYNET_MULLVAD_MOCK_WASM").and_then(|p| std::fs::read(p).ok()) else {
+        eprintln!("skipped: RYNET_MULLVAD_MOCK_WASM is not set");
+        return;
+    };
+    let dir = fresh_dir();
+    assert!(init(&dir).is_empty());
+    install(&file, Vec::new()).unwrap();
+    set_global("dev.rynet.mullvad", &json!({ "account": "1111 2222 3333 4444" })).unwrap();
+    let e = provider::servers("dev.rynet.mullvad", &Value::Null).unwrap_err();
+    assert!(e.contains("не нашёл такой номер"), "{e}");
+    set_global("dev.rynet.mullvad", &json!({ "account": "1234 5678 9012 3456" })).unwrap();
+    let listed = list();
+    assert!(listed[0]["global"].get("account").is_none(), "the account number never goes back to the interface");
+    assert_eq!(listed[0]["secrets"], json!(["account"]));
+    set_global("dev.rynet.mullvad", &json!({ "per_city": "all" })).unwrap();
+    let v = provider::servers("dev.rynet.mullvad", &Value::Null).unwrap_or_else(|e| panic!("{e}\n{}", logs("dev.rynet.mullvad")));
+    let links: Vec<&str> = v["links"].as_str().unwrap().lines().collect();
+    assert_eq!(links.len(), 4, "{links:?}");
+    assert!(v["expire"].as_u64().unwrap() > 1_800_000_000);
+    let (name, ob) = outbound::parse_link(links[0]).unwrap();
+    assert!(name.contains("Gothenburg"), "{name}");
+    assert_eq!(ob["protocol"], "mullvad");
+    assert_eq!(ob["settings"]["server"], "185.213.154.68");
+    let again = provider::servers("dev.rynet.mullvad", &Value::Null).unwrap();
+    assert_eq!(again["links"], v["links"], "a second refresh reuses the device");
+    if let Ok(api) = std::env::var("RYNET_MULLVAD_MOCK_API") {
+        let mut c = std::net::TcpStream::connect(api.trim_start_matches("http://")).unwrap();
+        std::io::Write::write_all(&mut c, b"DELETE /accounts/v1/devices HTTP/1.0\r\n\r\n").unwrap();
+        std::io::Read::read_to_end(&mut c, &mut Vec::new()).unwrap();
+        provider::servers("dev.rynet.mullvad", &Value::Null).unwrap();
+        assert!(logs("dev.rynet.mullvad").to_string().contains("was removed from the account"), "{}", logs("dev.rynet.mullvad"));
+    }
+}
+
+#[test]
+fn stand_wireguard_directly_and_through_turn() {
+    let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let Ok(cfg) = std::env::var("RYNET_STAND_WG") else {
+        eprintln!("skipped: RYNET_STAND_WG is not set");
+        return;
+    };
+    let cfg: Value = serde_json::from_str(&cfg).unwrap();
+    let dir = fresh_dir();
+    assert!(init(&dir).is_empty());
+    for p in ["awg", "turn"] {
+        install(&plugin_file(p).unwrap_or_else(|| panic!("plugin {p} is not built")), Vec::new()).unwrap();
+    }
+    let wg = |server: &Value, port: &Value| {
+        json!({ "server": server, "server_port": port, "private_key": cfg["private"], "peer_public_key": cfg["public"],
+                "local_address": [cfg["address"]], "dns": ["1.1.1.1"] })
+    };
+    let mut ways = vec![(
+        "direct",
+        json!({ "outbounds": [{ "tag": "proxy", "protocol": "wireguard", "settings": wg(&cfg["server"], &cfg["port"]) }] }),
+    )];
+    if let Some(t) = cfg.get("turn") {
+        let ob = json!({ "tag": "proxy", "protocol": "wireguard", "settings": wg(&t["peer_host"], &t["peer_port"]),
+            "streamSettings": { "network": "turn", "turnSettings": { "turn_host": t["host"], "turn_port": t["port"], "username": t["user"], "password": t["pass"], "dtls": true } } });
+        ways.push(("turn", json!({ "outbounds": [ob] })));
+    }
+    run(async {
+        for (what, text) in ways {
+            let prof = rv_config::parse_subscription(&text.to_string()).unwrap().remove(0);
+            let proxy = Proxy::build(&prof, "proxy", None).unwrap();
+            let t0 = std::time::Instant::now();
+            let mut s = tokio::time::timeout(Duration::from_secs(30), proxy.connect(rv_vless::Address::Ipv4([1, 1, 1, 1]), 80))
+                .await
+                .unwrap_or_else(|_| panic!("{what}: connect hangs\n{}\n{}", logs("dev.rynet.amneziawg"), logs("dev.rynet.turn")))
+                .unwrap_or_else(|e| panic!("{what}: {e}\n{}\n{}", logs("dev.rynet.amneziawg"), logs("dev.rynet.turn")));
+            s.write_all(b"GET /cdn-cgi/trace HTTP/1.1\r\nHost: one.one.one.one\r\nConnection: close\r\n\r\n").await.unwrap();
+            let mut body = Vec::new();
+            tokio::time::timeout(Duration::from_secs(20), s.read_to_end(&mut body)).await.expect("reply in 20 s").unwrap();
+            let text = String::from_utf8_lossy(&body);
+            assert!(text.starts_with("HTTP/1.1 "), "{what}: {text}");
+            eprintln!("{what}: internet through the stand in {:?}", t0.elapsed());
+        }
+    });
+}
+
+#[test]
+fn review_idle_plugin_stops_after_a_minute_despite_internal_events() {
+    let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let p = install_wat(
+        &format!(
+            r#"{EXPORTS} (func (export "rn_init") (result i32) i32.const 0) (func (export "rn_event") (param i32 i32 i32) (result i32) i32.const 0)"#
+        ),
+        json!({}),
+    );
+    run(async {
+        tokio::time::pause();
+        for background_events in [false, true] {
+            let inst = instance::Instance::start(Rc::new(Ctx::offline(p.clone())), true).unwrap();
+            assert!(!inst.ctx.perms.keepalive);
+            let task = tokio::task::spawn_local(instance::drive(inst.clone()));
+            for _ in 0..65 {
+                tokio::time::sleep(Duration::from_secs(1)).await;
+                if background_events {
+                    inst.shared.push(rv_plugin_abi::ev::TIMER, 1, 0);
+                }
+            }
+            eprintln!("after 65s: background_events={background_events} apps={} dead={}", inst.shared.apps.get(), inst.dead());
+            assert!(inst.dead());
+            task.await.unwrap();
+        }
+    });
 }

@@ -8,7 +8,6 @@ use rv_net::Protect;
 use rv_vless::Address;
 use sha2::Digest;
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
-use tokio::sync::mpsc;
 
 use crate::transport::Stream;
 use crate::{BoxStream, Error, UDP_IDLE};
@@ -17,7 +16,7 @@ const CMD_CONNECT: u8 = 1;
 const CMD_UDP: u8 = 3;
 
 pub struct TrojanOutbound {
-    key: [u8; 56],
+    key: String,
     stream: Stream,
 }
 
@@ -54,19 +53,12 @@ impl TrojanOutbound {
 
     pub fn new(profile: &Profile, ob: &Outbound, t: &rv_config::Trojan, protect: Option<Protect>) -> Result<Self, Error> {
         let stream = Stream::new(profile, ob, &t.address, t.port, protect)?;
-        let digest = sha2::Sha224::digest(t.password.as_bytes());
-        let mut key = [0u8; 56];
-        for (i, b) in digest.iter().enumerate() {
-            let hex = b"0123456789abcdef";
-            key[2 * i] = hex[(b >> 4) as usize];
-            key[2 * i + 1] = hex[(b & 15) as usize];
-        }
-        Ok(Self { key, stream })
+        Ok(Self { key: crate::hex(&sha2::Sha224::digest(t.password.as_bytes())), stream })
     }
 
     fn header(&self, cmd: u8, dest: &Address, port: u16) -> Vec<u8> {
         let mut h = Vec::with_capacity(56 + 2 + 1 + 1 + 255 + 2 + 2);
-        h.extend_from_slice(&self.key);
+        h.extend_from_slice(self.key.as_bytes());
         h.extend_from_slice(b"\r\n");
         h.push(cmd);
         put_addr(&mut h, dest, port);
@@ -80,38 +72,51 @@ impl TrojanOutbound {
         Ok(Box::new(TrojanStream { inner, header: self.header(CMD_CONNECT, &dest, port), glued: false }))
     }
 
-    pub async fn udp_session(
+    pub(crate) async fn udp_session(
         &self,
         (first_dst, first): (SocketAddr, Vec<u8>),
-        rx: &mut mpsc::Receiver<(SocketAddr, Vec<u8>)>,
+        rx: &mut crate::UdpIn<'_>,
         reply: &dyn Fn(SocketAddr, &[u8]),
     ) -> Result<(), Error> {
         let mut s = crate::udp_setup(Box::pin(self.stream.open())).await?;
-        let mut w = self.header(CMD_UDP, &Address::from_ip(first_dst.ip()), first_dst.port());
+        let w = self.header(CMD_UDP, &Address::from_ip(first_dst.ip()), first_dst.port());
         let pkt = |w: &mut Vec<u8>, dst: SocketAddr, data: &[u8]| {
             put_addr(w, &Address::from_ip(dst.ip()), dst.port());
             w.extend_from_slice(&(data.len() as u16).to_be_bytes());
             w.extend_from_slice(b"\r\n");
             w.extend_from_slice(data);
         };
-        pkt(&mut w, first_dst, &first);
-        crate::udp_write(&mut s, &w).await?;
+        let mut out = crate::UdpOut { buf: w, ..Default::default() };
+        pkt(&mut out.buf, first_dst, &first);
+        crate::udp_write(&mut s, &out.buf).await?;
+        rv_stats::add(rv_stats::Slot::VpnUp, first.len() as u64);
         let mut rbuf = super::ReadBuffer::default();
         let idle = tokio::time::sleep(UDP_IDLE);
         tokio::pin!(idle);
         let mut last = tokio::time::Instant::now();
         loop {
             tokio::select! {
-                p = rx.recv() => {
+                p = rx.recv(), if !out.busy() => {
                     let Some((dst, data)) = p else { return Ok(()) };
-                    w.clear();
-                    pkt(&mut w, dst, &data);
-                    crate::udp_drain(rx, &mut w, pkt);
-                    crate::udp_write(&mut s, &w).await?;
+                    out.clear();
+                    pkt(&mut out.buf, dst, &data);
+                    let mut payload = data.len() as u64;
+                    crate::udp_drain(rx, &mut out.buf, |w, dst, data| {
+                        pkt(w, dst, data);
+                        payload += data.len() as u64;
+                    });
+                    out.payload = payload;
+                    out.start();
                     crate::udp_touch(&mut last, idle.as_mut(), UDP_IDLE);
                 }
-                n = rbuf.fill(&mut s) => {
-                    let n = n?;
+                turn = out.turn(&mut s, |s, cx| rbuf.poll_fill(cx, s)) => {
+                    let n = match turn? {
+                        crate::UdpTurn::Sent(payload) => {
+                            rv_stats::add(rv_stats::Slot::VpnUp, payload);
+                            continue;
+                        }
+                        crate::UdpTurn::Read(n) => n,
+                    };
                     if n == 0 {
                         return Ok(());
                     }
@@ -128,11 +133,9 @@ impl TrojanOutbound {
                     crate::udp_touch(&mut last, idle.as_mut(), UDP_IDLE);
                 }
                 _ = &mut idle => {
-                    let deadline = last + UDP_IDLE;
-                    if tokio::time::Instant::now() >= deadline {
+                    if crate::udp_expired(last, idle.as_mut(), UDP_IDLE) {
                         return Ok(());
                     }
-                    idle.as_mut().reset(deadline);
                 }
             }
         }

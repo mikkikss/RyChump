@@ -131,6 +131,7 @@ internal fun RynetService.ping(sub: String, startId: Int, only: String? = null, 
             CaRoots.ensure()
             val json = JSONObject(
                 Native.ping(
+                    Native.PING_LIST,
                     if (handle != 0L) this else null, config, JSONArray(names).toString(), settings.pingMode.code,
                     settings.pingParallel, settings.pingTimeout * 1000, sink, settings.pingUrl,
                     Tune.json(this, settings, chain = false, exit = null, servers = false).toString()

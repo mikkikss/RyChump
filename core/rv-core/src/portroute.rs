@@ -2,7 +2,7 @@ pub fn parse_list(s: &str) -> Result<Vec<String>, String> {
     let port = |t: &str, whole: &str| -> Result<u16, String> {
         match t.trim().parse::<u16>() {
             Ok(n) if n >= 1 => Ok(n),
-            _ => Err(format!("{whole}: порт — число от 1 до 65535")),
+            _ => Err(crate::tr!("{whole}: порт — число от 1 до 65535", "{whole}: a port is a number from 1 to 65535")),
         }
     };
     let mut out: Vec<String> = Vec::new();
@@ -11,7 +11,10 @@ pub fn parse_list(s: &str) -> Result<Vec<String>, String> {
             Some((a, b)) => {
                 let (a, b) = (port(a, n)?, port(b, n)?);
                 if a >= b {
-                    return Err(format!("{n}: в диапазоне первый порт должен быть меньше второго"));
+                    return Err(crate::tr!(
+                        "{n}: первый порт диапазона должен быть меньше второго",
+                        "{n}: the first port of a range must be lower than the second"
+                    ));
                 }
                 format!("{a}-{b}")
             }
@@ -72,8 +75,7 @@ mod tests {
         let tr = rv_rules::mihomo::translate(text, &t);
         assert!(tr.warnings.is_empty(), "{:?}", tr.warnings);
         let r = Router::new(&serde_json::json!({ "rules": tr.rules }), &Default::default()).unwrap();
-        let ctx =
-            RouteCtx { domain: Some("example.com"), ip: None, port, network, protocol: None, inbound_tag: None, process: Some(process) };
+        let ctx = RouteCtx { process: Some(process), ..RouteCtx::new(Some("example.com"), None, port, network) };
         match r.route(&ctx) {
             rv_rules::Decision::Outbound(t) => t,
             _ => "none".into(),

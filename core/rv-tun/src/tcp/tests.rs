@@ -83,14 +83,14 @@ impl Rig {
     }
     fn flush(&mut self) -> Vec<Got> {
         let out = &mut self.out;
-        self.st.flush(Instant::now(), &mut |parts| out.push(got(parts)), true);
-        self.st.flush_deferred(Instant::now(), &mut |parts| out.push(got(parts)));
+        self.st.flush(Instant::now(), &mut |parts, _| out.push(got(parts)), true);
+        self.st.flush_deferred(Instant::now(), &mut |parts, _| out.push(got(parts)));
         std::mem::take(&mut self.out)
     }
     fn timers(&mut self) -> Vec<Got> {
         let out = &mut self.out;
-        self.st.on_timer(Instant::now(), &mut |parts| out.push(got(parts)));
-        self.st.flush(Instant::now(), &mut |parts| out.push(got(parts)), false);
+        self.st.on_timer(Instant::now(), &mut |parts, _| out.push(got(parts)));
+        self.st.flush(Instant::now(), &mut |parts, _| out.push(got(parts)), false);
         std::mem::take(&mut self.out)
     }
     fn connect(&mut self) -> u32 {
@@ -166,7 +166,7 @@ fn deferred_ack_rides_on_response() {
         tokio::task::yield_now().await;
         r.feed(seg(TCP_ACK | TCP_PSH, 1001, iss + 1, 502, &[], b"ping"));
         let out = &mut r.out;
-        r.st.flush(Instant::now(), &mut |p| out.push(got(p)), true);
+        r.st.flush(Instant::now(), &mut |p, _| out.push(got(p)), true);
         assert!(r.out.is_empty(), "чистый ACK придержан");
         let s = rd.await.unwrap();
         let o = r.flush();
@@ -202,6 +202,21 @@ fn out_of_order_is_sacked_and_reassembled() {
         for (i, c) in b.chunks(100).enumerate() {
             assert!(c.iter().all(|&x| x == i as u8 + 1));
         }
+    });
+}
+
+#[test]
+fn repeated_early_segment_keeps_its_fin() {
+    run(async {
+        let mut r = Rig::new();
+        let iss = r.connect();
+        r.feed(seg(TCP_ACK, 1101, iss + 1, 502, &[], &[2; 100]));
+        r.feed(seg(TCP_ACK | TCP_FIN, 1101, iss + 1, 502, &[], &[2; 100]));
+        r.feed(seg(TCP_ACK, 1001, iss + 1, 502, &[], &[1; 100]));
+        assert_eq!(r.flush().last().unwrap().ack, 1202);
+        let mut all = Vec::new();
+        r.sock.as_mut().unwrap().read_to_end(&mut all).await.unwrap();
+        assert_eq!(all.len(), 200);
     });
 }
 
@@ -419,7 +434,7 @@ fn ipv6_handshake_checksums_and_mss() {
         let parsed = packet::parse(&p).unwrap();
         assert!(matches!(st.input(&p, &parsed, Instant::now()), Verdict::None));
         let mut out = Vec::new();
-        st.flush(Instant::now(), &mut |parts| out.push(parts.concat()), false);
+        st.flush(Instant::now(), &mut |parts, _| out.push(parts.concat()), false);
         assert_eq!(out.len(), 1);
         let o = &out[0];
         let q = packet::parse(o).unwrap();
@@ -557,22 +572,66 @@ fn sack_blocks_fit_into_mtu_65535() {
         let p = seg(TCP_SYN, 1000, 0, 65535, &opts, &[]);
         st.input(&p, &packet::parse(&p).unwrap(), Instant::now());
         let mut raw: Vec<Vec<u8>> = Vec::new();
-        st.flush(Instant::now(), &mut |parts| raw.push(parts.concat()), false);
+        st.flush(Instant::now(), &mut |parts, _| raw.push(parts.concat()), false);
         let iss = u32::from_be_bytes(raw[0][24..28].try_into().unwrap());
         let p = seg(TCP_ACK, 1001, iss + 1, 0xffff, &[], &[]);
         let Verdict::Accept(mut s) = st.input(&p, &packet::parse(&p).unwrap(), Instant::now()) else { panic!() };
         let p = seg(TCP_ACK, 1101, iss + 1, 0xffff, &[], &[5; 100]);
         st.input(&p, &packet::parse(&p).unwrap(), Instant::now());
-        st.flush(Instant::now(), &mut |_| {}, false);
+        st.flush(Instant::now(), &mut |_, _| {}, false);
         s.write_all(&vec![7u8; 65495]).await.unwrap();
         raw.clear();
-        st.flush(Instant::now(), &mut |parts| raw.push(parts.concat()), false);
+        st.flush(Instant::now(), &mut |parts, _| raw.push(parts.concat()), false);
         assert!(raw.len() >= 2, "полный сегмент делится: место под SACK");
         for pk in &raw {
             assert!(pk.len() <= 65535);
             assert_eq!(u16::from_be_bytes([pk[2], pk[3]]) as usize, pk.len(), "длина IPv4");
         }
         drop(s);
+    });
+}
+
+#[test]
+fn gso_segments_split_into_the_same_stream() {
+    run(async {
+        let mut r = Rig::new();
+        r.st.gso = true;
+        let iss = r.connect();
+        let mut s = r.sock.take().unwrap();
+        let data: Vec<u8> = (0..150_000u32).map(|i| (i * 7 + 3) as u8).collect();
+        s.write_all(&data).await.unwrap();
+        let (mut raw, room) = (Vec::new(), 502 << 7);
+        let mut fed = 0;
+        while fed < data.len() {
+            let was = raw.len();
+            r.st.flush(Instant::now(), &mut |parts, gso| raw.push((parts.concat(), gso)), false);
+            for (pkt, gso) in &raw[was..] {
+                assert_eq!(*gso, 1460, "размер куска — MSS приложения");
+                let p = packet::parse(pkt).unwrap();
+                assert_eq!(p.total_len, pkt.len());
+                let mut c = Csum::default();
+                c.add(&pkt[12..20]);
+                c.add_u16(6);
+                c.add_u16((pkt.len() - 20) as u16);
+                assert_eq!(pkt[36..38], (!c.finish()).to_be_bytes(), "в поле суммы только псевдозаголовок");
+                let body = &pkt[p.payload_offset..];
+                assert!(body.len() % gso == 0 || fed + body.len() == data.len(), "обрезок только в конце");
+                let mut hdr = [0; packet::TCP_PIECE_HDR];
+                for (i, d) in body.chunks(*gso).enumerate() {
+                    let h = packet::tcp_piece(pkt, &p, i * gso, d.len(), &mut hdr);
+                    let g = got(&[&hdr[..h], d]);
+                    assert_eq!((g.seq, &g.data[..]), (iss + 1 + fed as u32, &data[fed..fed + d.len()]));
+                    fed += d.len();
+                }
+            }
+            assert!(raw.len() - was <= 2, "окно {room} уходит одной-двумя записями");
+            r.feed(seg(TCP_ACK, 1001, iss + 1 + fed as u32, 502, &[], &[]));
+        }
+        assert_eq!(fed, data.len());
+        r.feed(seg(TCP_ACK | TCP_PSH, 1001, iss + 1 + fed as u32, 502, &[], b"ping"));
+        let o = r.flush();
+        assert_eq!((o.len(), o[0].data.len()), (1, 0), "голый ACK с полной суммой");
+        r.sock = Some(s);
     });
 }
 
@@ -590,12 +649,12 @@ fn retransmitted_data_is_acked_at_once() {
         tokio::task::yield_now().await;
         r.feed(seg(TCP_ACK | TCP_PSH, 1001, iss + 1, 502, &[], b"ping"));
         let out = &mut r.out;
-        r.st.flush(Instant::now(), &mut |p| out.push(got(p)), true);
+        r.st.flush(Instant::now(), &mut |p, _| out.push(got(p)), true);
         assert!(r.out.is_empty(), "чистый ACK придержан");
         let s = rd.await.unwrap();
         r.feed(seg(TCP_ACK | TCP_PSH, 1001, iss + 1, 502, &[], b"ping"));
         let out = &mut r.out;
-        r.st.flush(Instant::now(), &mut |p| out.push(got(p)), true);
+        r.st.flush(Instant::now(), &mut |p, _| out.push(got(p)), true);
         let o = std::mem::take(&mut r.out);
         assert_eq!(o.len(), 1, "{o:?}");
         assert_eq!(o[0].ack, 1005);
@@ -697,7 +756,7 @@ fn buffer_caps_shrink_as_the_stack_commits_memory() {
         assert!(sum <= MEM_BUDGET);
         st.conns.clear();
         st.timers.clear();
-        st.flush(Instant::now(), &mut |_| {}, true);
+        st.flush(Instant::now(), &mut |_, _| {}, true);
         assert_eq!(st.committed.get(), 0);
         open(&mut st, 0);
         assert_eq!(caps(&st, 0), (RX_MIN, TX_CAP));
@@ -722,17 +781,23 @@ fn reset_connections_held_by_handlers_still_count_against_the_limit() {
                 break;
             }
             let mut iss = 0;
-            st.flush(Instant::now(), &mut |parts| iss = u32::from_be_bytes(parts.concat()[24..28].try_into().unwrap()), true);
+            st.flush(Instant::now(), &mut |parts, _| iss = u32::from_be_bytes(parts.concat()[24..28].try_into().unwrap()), true);
             match feed(&mut st, seg(TCP_ACK, 1001, iss.wrapping_add(1), 502, &[], b"x")) {
                 Verdict::Accept(s) => held.push(s),
                 _ => panic!("не принято"),
             }
             feed(&mut st, seg(TCP_RST, 1002, 0, 0, &[], &[]));
-            st.flush(Instant::now(), &mut |_| {}, true);
+            st.flush(Instant::now(), &mut |_, _| {}, true);
         }
         assert_eq!(st.conns.len(), 0);
-        assert_eq!(rejected, Some(MAX_CONNS));
+        let full = MEM_FULL / (RX_MIN + TX_CAP);
+        let mid = (MEM_MID - MEM_FULL) / (2 * CAP_MID);
+        let low = (MEM_BUDGET - MEM_MID) / (2 * CAP_LOW);
+        assert_eq!(rejected, Some(MAX_CONNS.min(full + mid + low)));
+        assert_eq!(st.live.get(), held.len());
         held.clear();
+        assert_eq!(st.live.get(), 0);
+        assert_eq!(st.committed.get(), 0);
         let mut p = seg(TCP_SYN, 1000, 0, 64240, &[], &[]);
         p[20..22].copy_from_slice(&999u16.to_be_bytes());
         let parsed = packet::parse(&p).unwrap();
@@ -748,17 +813,290 @@ fn segment_cap_below_mss_after_nobufs() {
         let p = seg(TCP_SYN, 1000, 0, 65535, &opts, &[]);
         st.input(&p, &packet::parse(&p).unwrap(), Instant::now());
         let mut raw: Vec<Vec<u8>> = Vec::new();
-        st.flush(Instant::now(), &mut |parts| raw.push(parts.concat()), false);
+        st.flush(Instant::now(), &mut |parts, _| raw.push(parts.concat()), false);
         let iss = u32::from_be_bytes(raw[0][24..28].try_into().unwrap());
         let p = seg(TCP_ACK, 1001, iss + 1, 0xffff, &[], &[]);
         let Verdict::Accept(mut s) = st.input(&p, &packet::parse(&p).unwrap(), Instant::now()) else { panic!() };
         st.set_seg_cap(16 * 1024 - 612);
         s.write_all(&vec![7u8; 60_000]).await.unwrap();
         raw.clear();
-        st.flush(Instant::now(), &mut |parts| raw.push(parts.concat()), false);
+        st.flush(Instant::now(), &mut |parts, _| raw.push(parts.concat()), false);
         assert!(raw.len() >= 4, "{} сегментов", raw.len());
         assert!(raw.iter().all(|pk| pk.len() <= 16 * 1024 - 512), "{:?}", raw.iter().map(Vec::len).collect::<Vec<_>>());
         assert_eq!(raw.iter().map(|pk| pk.len() - 40).sum::<usize>(), 60_000);
         drop(s);
+    });
+}
+
+struct Peer {
+    rcv_nxt: u32,
+    snd_nxt: u32,
+    wnd: u16,
+    got: Vec<u8>,
+    fin: bool,
+    reset: bool,
+    acks_in: usize,
+}
+
+impl Peer {
+    fn new(iss: u32) -> Self {
+        Peer { rcv_nxt: iss.wrapping_add(1), snd_nxt: 1001, wnd: 502, got: Vec::new(), fin: false, reset: false, acks_in: 0 }
+    }
+    fn room(&self) -> u32 {
+        (self.wnd as u32) << 7
+    }
+    fn ack(&self) -> Vec<u8> {
+        seg(TCP_ACK, self.snd_nxt, self.rcv_nxt, self.wnd, &[], &[])
+    }
+    fn take(&mut self, g: &Got) -> Option<Vec<u8>> {
+        if self.reset {
+            return None;
+        }
+        let len = g.data.len() as u32 + (g.flags & TCP_FIN != 0) as u32;
+        let off = g.seq.wrapping_sub(self.rcv_nxt) as i32;
+        let end = off + len as i32;
+        let room = self.room() as i32;
+        let fits = match (len, room) {
+            (0, 0) => off == 0,
+            (0, _) => (0..room).contains(&off),
+            (_, 0) => false,
+            _ => (0..room).contains(&off) || (1..=room).contains(&end),
+        };
+        if g.flags & TCP_RST != 0 {
+            self.reset = off == 0;
+            return (fits && off != 0).then(|| self.ack());
+        }
+        if !fits {
+            return Some(self.ack());
+        }
+        if len == 0 {
+            self.acks_in += 1;
+            return None;
+        }
+        if off <= 0 && !self.fin {
+            let new = &g.data[(-off) as usize..];
+            let n = new.len().min(room as usize);
+            self.got.extend_from_slice(&new[..n]);
+            self.rcv_nxt = self.rcv_nxt.wrapping_add(n as u32);
+            if n == new.len() && g.flags & TCP_FIN != 0 {
+                self.fin = true;
+                self.rcv_nxt = self.rcv_nxt.wrapping_add(1);
+            }
+        }
+        Some(self.ack())
+    }
+}
+
+impl Rig {
+    fn settle(&mut self, p: &mut Peer, mut lost: impl FnMut() -> bool) -> usize {
+        for round in 0..200 {
+            let o = self.flush();
+            if o.is_empty() {
+                return round;
+            }
+            for g in &o {
+                if lost() {
+                    continue;
+                }
+                if let Some(a) = p.take(g)
+                    && !lost()
+                {
+                    self.feed(a);
+                }
+            }
+        }
+        200
+    }
+    async fn next_timer(&mut self, p: &mut Peer) -> usize {
+        let Some(t) = self.st.next_timer() else { return 0 };
+        tokio::time::sleep_until(t).await;
+        for g in self.timers() {
+            if let Some(a) = p.take(&g) {
+                self.feed(a);
+            }
+        }
+        self.settle(p, || false)
+    }
+}
+
+#[test]
+fn ack_of_data_sent_before_a_rollback_does_not_loop() {
+    for (left, fin) in [(0u16, false), (0, true), (1, false), (1, true)] {
+        run(async move {
+            let mut r = Rig::new();
+            let iss = r.connect();
+            let mut p = Peer::new(iss);
+            let mut s = r.sock.take().unwrap();
+            s.write_all(&[7; 1000]).await.unwrap();
+            if fin {
+                s.shutdown().await.unwrap();
+            }
+            let sent = r.flush();
+            assert_eq!(sent.iter().map(|g| g.data.len()).sum::<usize>(), 1000);
+            r.feed(seg(TCP_ACK, 1001, iss + 1 + 500, left, &[], &[]));
+            r.flush();
+            for g in &sent {
+                p.take(g);
+            }
+            assert_eq!(p.got.len(), 1000);
+            p.wnd = left;
+            let t = r.st.next_timer().unwrap();
+            tokio::time::sleep_until(t).await;
+            for g in r.timers() {
+                if let Some(a) = p.take(&g) {
+                    r.feed(a);
+                }
+            }
+            r.feed(p.ack());
+            let n = r.settle(&mut p, || false);
+            assert!(n <= 2, "окно {left}, fin {fin}: {n} кругов пустых ACK");
+            assert_eq!(p.fin, fin);
+            if fin {
+                r.feed(seg(TCP_ACK | TCP_FIN, 1001, p.rcv_nxt, 502, &[], &[]));
+                r.flush();
+                assert_eq!(r.st.conns.len(), 0, "FIN подтверждён, соединение закрыто");
+            } else {
+                p.wnd = 502;
+                r.feed(p.ack());
+                s.write_all(&[8; 100]).await.unwrap();
+                r.settle(&mut p, || false);
+                assert_eq!(p.got.len(), 1100);
+                assert_eq!(&p.got[1000..], &[8; 100]);
+            }
+            r.sock = Some(s);
+        });
+    }
+}
+
+#[test]
+fn replies_to_bare_bad_segments_are_rate_limited() {
+    run(async {
+        let mut r = Rig::new();
+        let iss = r.connect();
+        for bad in [
+            seg(TCP_ACK, 1001, iss + 5000, 502, &[], &[]),
+            seg(TCP_ACK, 1000, iss + 1, 502, &[], &[]),
+            seg(TCP_ACK, 1500, iss + 1, 502, &[], &[]),
+            seg(TCP_SYN, 9000, 0, 502, &[], &[]),
+        ] {
+            tokio::time::advance(Duration::from_secs(1)).await;
+            let mut n = 0;
+            for _ in 0..500 {
+                r.feed(bad.clone());
+                n += r.flush().len();
+            }
+            assert_eq!(n, 1);
+        }
+    });
+}
+
+#[test]
+fn reset_after_a_rollback_is_accepted_by_the_app() {
+    run(async {
+        let mut r = Rig::new();
+        let iss = r.connect();
+        let mut p = Peer::new(iss);
+        let mut s = r.sock.take().unwrap();
+        s.write_all(&[7; 1000]).await.unwrap();
+        for g in r.flush() {
+            p.take(&g);
+        }
+        r.feed(seg(TCP_ACK, 1001, iss + 1 + 500, 3, &[], &[]));
+        let t = r.st.next_timer().unwrap();
+        tokio::time::sleep_until(t).await;
+        r.timers();
+        r.feed(seg(TCP_ACK | TCP_PSH, 1001, iss + 1 + 500, 3, &[], b"unread"));
+        r.flush();
+        drop(s);
+        for g in r.flush() {
+            p.take(&g);
+        }
+        assert!(p.reset, "RST с номером, которого приложение уже не ждёт");
+    });
+}
+
+#[test]
+fn lossy_app_with_a_shrinking_window_stays_quiet_and_gets_every_byte() {
+    for seed in 1..=400u64 {
+        run(async move {
+            let mut x = seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1;
+            let mut rnd = move |n: u64| {
+                x ^= x << 13;
+                x ^= x >> 7;
+                x ^= x << 17;
+                (x >> 11) % n
+            };
+            let mut r = Rig::new();
+            let mut p = Peer::new(r.connect());
+            let mut s = r.sock.take().unwrap();
+            let mut want = Vec::new();
+            for step in 0..60 {
+                match rnd(6) {
+                    0 | 1 => {
+                        let n = (1 + rnd(9000)) as usize;
+                        if want.len() - p.got.len() + n < TX_CAP {
+                            let d: Vec<u8> = (0..n).map(|i| (want.len() + i) as u8 ^ seed as u8).collect();
+                            s.write_all(&d).await.unwrap();
+                            want.extend_from_slice(&d);
+                        }
+                    }
+                    2 => p.wnd = [0, 0, 1, 3, 40, 502][rnd(6) as usize],
+                    3 => {
+                        r.feed(p.ack());
+                    }
+                    4 => p.snd_nxt += rnd(2) as u32,
+                    _ => {
+                        if let Some(t) = r.st.next_timer() {
+                            tokio::time::sleep_until(t).await;
+                            for g in r.timers() {
+                                if rnd(3) > 0
+                                    && let Some(a) = p.take(&g)
+                                {
+                                    r.feed(a);
+                                }
+                            }
+                        }
+                    }
+                }
+                let n = r.settle(&mut p, || rnd(4) == 0);
+                assert!(n < 60, "зерно {seed}, шаг {step}: {n} кругов");
+                assert!(want.starts_with(&p.got), "зерно {seed}, шаг {step}: поток испорчен");
+            }
+            p.wnd = 502;
+            s.shutdown().await.unwrap();
+            r.feed(p.ack());
+            r.settle(&mut p, || false);
+            for _ in 0..40 {
+                if p.fin && r.st.next_timer().is_none() {
+                    break;
+                }
+                assert!(r.next_timer(&mut p).await < 60, "зерно {seed}");
+            }
+            assert!(p.fin && p.got == want, "зерно {seed}: {} из {}", p.got.len(), want.len());
+            r.sock = Some(s);
+        });
+    }
+}
+
+#[test]
+fn window_closed_by_the_last_ack_is_probed() {
+    run(async {
+        let mut r = Rig::new();
+        let base = r.connect().wrapping_add(1);
+        let mut s = r.sock.take().unwrap();
+        s.write_all(&vec![7; TX_CAP]).await.unwrap();
+        let sent = r.flush().iter().map(|g| g.data.len()).sum::<usize>();
+        assert_eq!(sent, 44 * 1460);
+        let ack = base.wrapping_add(sent as u32);
+        r.feed(seg(TCP_ACK, 1001, ack, 0, &[], &[]));
+        assert!(r.flush().is_empty());
+        assert_eq!(s.conn.tcb.borrow().unsent(), TX_CAP - sent);
+        let t = r.st.next_timer().expect("persist after last ACK");
+        tokio::time::sleep_until(t).await;
+        let probes = r.timers();
+        assert_eq!(probes.len(), 1);
+        assert_eq!(probes[0].seq, ack.wrapping_sub(1));
+        r.feed(seg(TCP_ACK, 1001, ack, 502, &[], &[]));
+        assert_eq!(r.flush()[0].seq, ack);
     });
 }

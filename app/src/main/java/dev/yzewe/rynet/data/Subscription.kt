@@ -127,7 +127,7 @@ data class Section(val title: String, val items: List<Profile>, val note: String
 
 object Subscription {
     private const val HAPP_AGENT = "Happ/4.3.0"
-    private const val RYNET_CORE_VERSION = "1.21.1"
+    private const val RYNET_CORE_VERSION = "1.26.0"
     private const val MAX_BODY = 32 shl 20
     private const val FETCH_MS = 40_000L
 

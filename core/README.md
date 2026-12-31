@@ -16,6 +16,7 @@
 | `rv-stats` | счётчики трафика в общей памяти для приложения |
 | `rv-android` | JNI для приложения на Android |
 | `rv-desktop` | ядро для Linux и Windows (`rynet-core`) и клиент для терминала (`rynet-cli`) |
+| `rv-service`, `rv-tray`, `rv-dbus` | служба Windows, значок в трее и D-Bus для приложения на ПК |
 | `rv-cli` | стенд для разработки: `describe`, `ping`, `socks` |
 
 ## Протоколы

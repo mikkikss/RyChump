@@ -3,6 +3,11 @@ package dev.yzewe.rynet.core
 import android.net.VpnService
 
 object Native {
+    const val PING_LIST = 0
+    const val PING_CONNECT = 1
+    const val PING_AUTO = 2
+    const val PING_LIVE = 3
+
     init {
         System.loadLibrary("rynet")
         syncLanguage()
@@ -45,7 +50,7 @@ object Native {
 
     external fun setRoots(certs: Array<ByteArray>): Int
 
-    external fun networkChanged(handle: Long, dns: String)
+    external fun networkChanged(handle: Long, dns: String, cut: Boolean)
 
     external fun coreTid(handle: Long): Int
 
@@ -55,13 +60,24 @@ object Native {
 
     external fun describe(text: String): String
 
+    external fun describeFile(path: String): String
+
+    external fun rawProfile(config: String, remarks: String?): String?
+
     external fun smartRules(): String
 
     external fun importRules(text: String): String
 
     external fun details(text: String, remarks: String): String
 
+    external fun traffic(): String
+
+    external fun geo(dir: String, op: String, arg: String): String
+
+    external fun plugins(op: String, arg: String, bytes: ByteArray?): String
+
     external fun ping(
+        scope: Int,
         service: VpnService?,
         config: String,
         remarks: String,
@@ -75,9 +91,11 @@ object Native {
 
     external fun countries(service: VpnService?, config: String, remarks: String, parallel: Int, timeoutMs: Int, tune: String): String
 
+    external fun services(service: VpnService?, config: String, remarks: String, timeoutMs: Int, tune: String): String
+
     external fun speedtest(service: VpnService?, config: String, remarks: String, tune: String, sink: SpeedSink): String
 
-    external fun pingCancel()
+    external fun pingCancel(scope: Int)
 
     external fun speedtestCancel()
 

@@ -14,6 +14,8 @@ use crate::BoxStream;
 
 pub(super) const STREAM_BUF: usize = 256 * 1024;
 pub(super) const DGRAM_QUEUE: usize = 512;
+pub(super) const DGRAM_BYTES: usize = 1 << 20;
+pub(super) const SHARED_DGRAM_BYTES: usize = 16 << 20;
 pub(super) const MAX_HANDLES: usize = 4096;
 
 pub(super) struct Shared {
@@ -22,8 +24,11 @@ pub(super) struct Shared {
     pub table: RefCell<Table>,
     pub dead: Cell<bool>,
     pub apps: Cell<u32>,
+    pub owners: Cell<u32>,
+    pub live: Cell<u64>,
     pub tun: RefCell<Option<Rc<super::tun::Stack>>>,
     pub tun_up: tokio::sync::Notify,
+    pub queued: Cell<usize>,
 }
 
 impl Shared {
@@ -34,8 +39,11 @@ impl Shared {
             table: RefCell::new(Table::default()),
             dead: Cell::new(false),
             apps: Cell::new(0),
+            owners: Cell::new(0),
+            live: Cell::new(0),
             tun: RefCell::new(None),
             tun_up: tokio::sync::Notify::new(),
+            queued: Cell::new(0),
         })
     }
 
@@ -56,7 +64,7 @@ impl Shared {
     }
 }
 
-fn push(shared: &Weak<Shared>, kind: u32, h: u32) {
+pub(super) fn push(shared: &Weak<Shared>, kind: u32, h: u32) {
     if let Some(s) = shared.upgrade() {
         s.push(kind, h, 0);
     }
@@ -200,6 +208,7 @@ pub(super) struct Pipe {
     pub op: Op,
     st: RefCell<PipeState>,
     waker: Cell<Option<Waker>>,
+    opening: RefCell<Option<Task>>,
     shared: Weak<Shared>,
 }
 
@@ -226,6 +235,7 @@ pub(super) struct Leftover {
     pub io: BoxStream,
     pub read: Vec<u8>,
     pub write: Vec<u8>,
+    pub dirty: bool,
     pub shut: bool,
 }
 
@@ -236,10 +246,15 @@ impl Pipe {
             op: Op::pending(),
             st: RefCell::new(PipeState::default()),
             waker: Cell::new(None),
+            opening: RefCell::new(None),
             shared: Rc::downgrade(shared),
         });
         tokio::task::spawn_local(Pump { p: p.clone(), linger: None });
         p
+    }
+
+    pub fn open_with(&self, f: impl Future<Output = ()> + 'static) {
+        *self.opening.borrow_mut() = Some(Task(tokio::task::spawn_local(f).abort_handle()));
     }
 
     fn wake(&self) {
@@ -351,6 +366,7 @@ impl Pipe {
             s.io = None;
         }
         drop(s);
+        self.opening.take();
         self.wake();
     }
 
@@ -367,10 +383,10 @@ impl Pipe {
         let (ra, ta) = (s.rx_at, s.tx_at);
         let read = s.rx.split_off(ra);
         let write = s.tx.split_off(ta);
-        let shut = s.shut && !s.shut_done;
+        let (dirty, shut) = (s.dirty, s.shut && !s.shut_done);
         drop(s);
         self.wake();
-        Ok(Leftover { io, read, write, shut })
+        Ok(Leftover { io, read, write, dirty, shut })
     }
 }
 
@@ -436,10 +452,6 @@ impl Future for Pump {
             }
             if let Some(mut io) = s.io.take() {
                 write_side(s, &mut io, cx);
-                if s.want_write && (s.err.is_some() || s.tx.len() - s.tx_at < STREAM_BUF / 2) {
-                    s.want_write = false;
-                    writable = true;
-                }
                 while !s.eof && s.err.is_none() {
                     let avail = s.rx.len() - s.rx_at;
                     if avail >= STREAM_BUF {
@@ -450,19 +462,23 @@ impl Future for Pump {
                         s.rx.drain(..s.rx_at);
                         s.rx_at = 0;
                     }
-                    let len = s.rx.len();
                     let want = (STREAM_BUF - avail).min(32 * 1024);
-                    s.rx.resize(len + want, 0);
-                    let mut rb = ReadBuf::new(&mut s.rx[len..]);
-                    let r = Pin::new(&mut io).poll_read(cx, &mut rb);
-                    let n = rb.filled().len();
-                    s.rx.truncate(len + n);
+                    let (r, n) = crate::with_datagram_buf(|buf| {
+                        let mut rb = ReadBuf::new(&mut buf[..want]);
+                        let r = Pin::new(&mut io).poll_read(cx, &mut rb);
+                        s.rx.extend_from_slice(rb.filled());
+                        (r, rb.filled().len())
+                    });
                     match r {
                         Poll::Ready(Ok(())) if n == 0 => s.eof = true,
                         Poll::Ready(Ok(())) => readable = true,
                         Poll::Ready(Err(e)) => s.err = Some(e.to_string()),
                         Poll::Pending => break,
                     }
+                }
+                if s.want_write && (s.err.is_some() || s.tx.len() - s.tx_at < STREAM_BUF / 2) {
+                    s.want_write = false;
+                    writable = true;
                 }
                 if s.eof || s.err.is_some() {
                     readable = true;
@@ -488,30 +504,29 @@ pub(crate) struct Prefixed {
     read_at: usize,
     write: Vec<u8>,
     write_at: usize,
+    dirty: bool,
     shut: bool,
 }
 
 impl Prefixed {
     pub fn new(l: Leftover) -> Self {
-        Self { io: l.io, read: l.read, read_at: 0, write: l.write, write_at: 0, shut: l.shut }
+        Self { io: l.io, read: l.read, read_at: 0, write: l.write, write_at: 0, dirty: l.dirty, shut: l.shut }
     }
 
     pub fn boxed(l: Leftover) -> BoxStream {
-        if l.read.is_empty() && l.write.is_empty() && !l.shut { l.io } else { Box::new(Self::new(l)) }
+        if l.read.is_empty() && l.write.is_empty() && !l.dirty && !l.shut { l.io } else { Box::new(Self::new(l)) }
     }
 
     fn poll_owed(&mut self, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        while self.write_at < self.write.len() {
-            let n = std::task::ready!(Pin::new(&mut self.io).poll_write(cx, &self.write[self.write_at..]))?;
-            if n == 0 {
-                return Poll::Ready(Err(io::ErrorKind::WriteZero.into()));
-            }
-            self.write_at += n;
-            if self.write_at == self.write.len() {
-                self.write = Vec::new();
-                self.write_at = 0;
-                std::task::ready!(Pin::new(&mut self.io).poll_flush(cx))?;
-            }
+        if !self.write.is_empty() {
+            std::task::ready!(rv_net::poll_write_all(&mut self.io, cx, &self.write, &mut self.write_at))?;
+            self.write = Vec::new();
+            self.write_at = 0;
+            self.dirty = true;
+        }
+        if self.dirty {
+            std::task::ready!(Pin::new(&mut self.io).poll_flush(cx))?;
+            self.dirty = false;
         }
         if self.shut {
             std::task::ready!(Pin::new(&mut self.io).poll_shutdown(cx))?;
@@ -560,21 +575,38 @@ pub(super) struct Dgram {
     pub id: Cell<u32>,
     pub op: Op,
     pub rx: RefCell<VecDeque<Vec<u8>>>,
+    bytes: Cell<usize>,
     pub want_read: Cell<bool>,
     pub want_write: Cell<bool>,
     pub sock: RefCell<Option<Rc<tokio::net::UdpSocket>>>,
     pub quic: RefCell<Option<quinn::Connection>>,
     pub via: RefCell<Option<Rc<super::outbound::DgramLink>>>,
     tasks: RefCell<Vec<tokio::task::AbortHandle>>,
+    writer: RefCell<Option<Task>>,
+    me: Weak<Dgram>,
     shared: Weak<Shared>,
+}
+
+impl Drop for Dgram {
+    fn drop(&mut self) {
+        let left = self.bytes.get();
+        if left > 0
+            && let Some(s) = self.shared.upgrade()
+        {
+            s.queued.set(s.queued.get().saturating_sub(left));
+        }
+    }
 }
 
 impl Dgram {
     pub fn new(shared: &Rc<Shared>) -> Rc<Self> {
-        Rc::new(Self {
+        Rc::new_cyclic(|me| Self {
+            me: me.clone(),
+            writer: RefCell::new(None),
             id: Cell::new(0),
             op: Op::pending(),
             rx: RefCell::new(VecDeque::new()),
+            bytes: Cell::new(0),
             want_read: Cell::new(false),
             want_write: Cell::new(false),
             sock: RefCell::new(None),
@@ -589,15 +621,26 @@ impl Dgram {
         self.tasks.borrow_mut().push(t);
     }
 
+    fn release(&self, n: usize) {
+        self.bytes.set(self.bytes.get().saturating_sub(n));
+        if let Some(s) = self.shared.upgrade() {
+            s.queued.set(s.queued.get().saturating_sub(n));
+        }
+    }
+
     pub fn done(&self) {
         push(&self.shared, ev::DONE, self.id.get());
     }
 
     pub fn deliver(&self, d: Vec<u8>) {
+        let Some(shared) = self.shared.upgrade() else { return };
+        let n = d.len();
         let mut rx = self.rx.borrow_mut();
-        if rx.len() >= DGRAM_QUEUE {
+        if rx.len() >= DGRAM_QUEUE || self.bytes.get() + n > DGRAM_BYTES || shared.queued.get() + n > SHARED_DGRAM_BYTES {
             return;
         }
+        self.bytes.set(self.bytes.get() + n);
+        shared.queued.set(shared.queued.get() + n);
         rx.push_back(d);
         drop(rx);
         if self.want_read.replace(false) {
@@ -634,6 +677,7 @@ impl Dgram {
             return Err((err::TOO_SMALL, format!("datagram of {} bytes", d.len())));
         }
         let d = rx.pop_front().unwrap();
+        self.release(d.len());
         out[..d.len()].copy_from_slice(&d);
         Ok(d.len())
     }
@@ -648,13 +692,16 @@ impl Dgram {
             return match s.try_send(data) {
                 Ok(n) => Ok(n),
                 Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
-                    self.want_write.set(true);
-                    let (s, me) = (s.clone(), self.shared.clone());
-                    let id = self.id.get();
-                    tokio::task::spawn_local(async move {
-                        let _ = s.writable().await;
-                        push(&me, ev::WRITABLE, id);
-                    });
+                    if !self.want_write.replace(true) {
+                        let (s, me) = (s.clone(), self.me.clone());
+                        let wait = tokio::task::spawn_local(async move {
+                            let _ = s.writable().await;
+                            let Some(d) = me.upgrade() else { return };
+                            d.want_write.set(false);
+                            push(&d.shared, ev::WRITABLE, d.id.get());
+                        });
+                        *self.writer.borrow_mut() = Some(Task(wait.abort_handle()));
+                    }
                     Err((err::AGAIN, String::new()))
                 }
                 Err(e) => Err((io_code(&e), e.to_string())),
@@ -680,6 +727,7 @@ impl Dgram {
         for t in self.tasks.borrow_mut().drain(..) {
             t.abort();
         }
+        self.writer.take();
         self.sock.borrow_mut().take();
         self.quic.borrow_mut().take();
         self.via.borrow_mut().take();
@@ -733,6 +781,15 @@ impl AppState {
     }
 }
 
+fn trim(s: &mut AppState) {
+    for (buf, at) in [(&mut s.up, &mut s.up_at), (&mut s.down, &mut s.down_at)] {
+        if *at == buf.len() || *at > STREAM_BUF / 2 {
+            buf.drain(..*at);
+            *at = 0;
+        }
+    }
+}
+
 impl AppConn {
     pub fn new(shared: &Rc<Shared>, target: Vec<u8>) -> Rc<Self> {
         Rc::new(Self { id: Cell::new(0), target, st: RefCell::new(AppState::default()), shared: Rc::downgrade(shared) })
@@ -754,7 +811,7 @@ impl AppConn {
         if s.ready.is_none() {
             s.ready = Some(Err(msg.to_string()));
         }
-        if s.err.is_none() && !s.down_eof {
+        if s.err.is_none() {
             s.err = Some(msg.to_string());
         }
         s.wake_all();
@@ -781,10 +838,7 @@ impl AppConn {
             let n = avail.min(out.len());
             out[..n].copy_from_slice(&s.up[s.up_at..s.up_at + n]);
             s.up_at += n;
-            if s.up_at == s.up.len() {
-                s.up.clear();
-                s.up_at = 0;
-            }
+            trim(&mut s);
             if let Some(w) = s.write_waker.take() {
                 w.wake();
             }
@@ -858,6 +912,9 @@ impl Drop for AppStream {
         drop(direct);
         if let Some(s) = self.conn.shared.upgrade() {
             s.apps.set(s.apps.get().saturating_sub(1));
+            if s.apps.get() == 0 {
+                s.wake.notify_one();
+            }
             let id = self.conn.id.get();
             let gone = s.table.borrow_mut().remove(id).is_some();
             if gone {
@@ -877,10 +934,7 @@ impl AsyncRead for AppStream {
                 let n = (s.down.len() - s.down_at).min(buf.remaining());
                 buf.put_slice(&s.down[s.down_at..s.down_at + n]);
                 s.down_at += n;
-                if s.down_at == s.down.len() {
-                    s.down.clear();
-                    s.down_at = 0;
-                }
+                trim(s);
                 writable = std::mem::take(&mut s.want_write);
                 Poll::Ready(Ok(()))
             } else if let Some(d) = s.direct.as_mut() {
@@ -977,10 +1031,10 @@ impl AppUdp {
         })
     }
 
-    pub fn deliver(&self, dst: SocketAddr, data: &[u8]) {
+    pub fn deliver(&self, dst: SocketAddr, data: &[u8]) -> bool {
         let mut rx = self.rx.borrow_mut();
         if rx.len() >= DGRAM_QUEUE {
-            return;
+            return false;
         }
         let mut d = Vec::with_capacity(19 + data.len());
         put_socket_addr(&mut d, dst);
@@ -990,6 +1044,7 @@ impl AppUdp {
         if self.want_read.replace(false) {
             push(&self.shared, ev::READABLE, self.id.get());
         }
+        true
     }
 
     pub fn recv(&self, out: &mut [u8]) -> Result<usize, (i32, String)> {
@@ -1118,10 +1173,47 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn read_error_wakes_a_waiting_writer() {
+        struct Broken;
+        impl AsyncRead for Broken {
+            fn poll_read(self: Pin<&mut Self>, _: &mut Context<'_>, _: &mut ReadBuf<'_>) -> Poll<io::Result<()>> {
+                Poll::Ready(Err(io::ErrorKind::ConnectionReset.into()))
+            }
+        }
+        impl AsyncWrite for Broken {
+            fn poll_write(self: Pin<&mut Self>, _: &mut Context<'_>, _: &[u8]) -> Poll<io::Result<usize>> {
+                Poll::Pending
+            }
+            fn poll_flush(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<io::Result<()>> {
+                Poll::Pending
+            }
+            fn poll_shutdown(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<io::Result<()>> {
+                Poll::Pending
+            }
+        }
+        tokio::task::LocalSet::new()
+            .run_until(async {
+                let shared = Shared::new();
+                let p = Pipe::new(&shared);
+                p.ready(Box::new(Broken));
+                {
+                    let mut s = p.st.borrow_mut();
+                    s.tx = vec![0; STREAM_BUF];
+                    s.want_write = true;
+                }
+                tokio::task::yield_now().await;
+                assert!(!p.st.borrow().want_write, "the plugin is told to write again and sees the error");
+                assert!(p.write(b"x").is_err());
+            })
+            .await;
+    }
+
+    #[tokio::test]
     async fn prefixed_stream_replays_leftovers_in_order() {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         let (a, mut b) = tokio::io::duplex(1024);
-        let mut p = Prefixed::new(Leftover { io: Box::new(a), read: b"early".to_vec(), write: b"head".to_vec(), shut: false });
+        let mut p =
+            Prefixed::new(Leftover { io: Box::new(a), read: b"early".to_vec(), write: b"head".to_vec(), dirty: false, shut: false });
         p.write_all(b"+body").await.unwrap();
         p.flush().await.unwrap();
         let mut got = [0u8; 9];
@@ -1131,5 +1223,47 @@ mod tests {
         let mut got = [0u8; 10];
         p.read_exact(&mut got).await.unwrap();
         assert_eq!(&got, b"early-late");
+    }
+    #[tokio::test]
+    async fn plugin_queues_discard_consumed_bytes() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let shared = Shared::new();
+        let c = AppConn::new(&shared, Vec::new());
+        c.accept();
+        let mut app = AppStream { conn: c.clone() };
+        let block = [7; 16384];
+        let mut buf = [0; 16384];
+        app.write_all(&[7]).await.unwrap();
+        assert_eq!(c.write(&[7]).unwrap(), 1);
+        for _ in 0..128 {
+            app.write_all(&block).await.unwrap();
+            assert_eq!(c.read(&mut buf).unwrap(), block.len());
+            assert_eq!(c.write(&block).unwrap(), block.len());
+            app.read_exact(&mut buf).await.unwrap();
+        }
+        let s = c.st.borrow();
+        assert_eq!((s.up.len() - s.up_at, s.down.len() - s.down_at), (1, 1));
+        assert!(s.up.len() <= 2 * STREAM_BUF && s.down.len() <= 2 * STREAM_BUF, "up={} down={}", s.up.len(), s.down.len());
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn closing_a_stream_stops_its_dial() {
+        tokio::task::LocalSet::new()
+            .run_until(async {
+                let shared = Shared::new();
+                let p = Pipe::new(&shared);
+                let held = Rc::new(());
+                let kept = held.clone();
+                p.open_with(async move {
+                    std::future::pending::<()>().await;
+                    drop(kept);
+                });
+                tokio::task::yield_now().await;
+                assert_eq!(Rc::strong_count(&held), 2);
+                p.close();
+                tokio::task::yield_now().await;
+                assert_eq!(Rc::strong_count(&held), 1);
+            })
+            .await;
     }
 }

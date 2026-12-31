@@ -17,7 +17,7 @@ use tokio::sync::mpsc;
 use crate::core::Cmd;
 use crate::store::Sub;
 
-const VERSION: &str = include_str!("../../../desktop-qt/version.txt");
+const VERSION: &str = env!("RYNET_APP_VERSION");
 const LOCAL_ID: &str = "local";
 const LOCAL_URL: &str = "rynet:local";
 
@@ -66,7 +66,10 @@ struct Settings {
     ping_timeout: u32,
     ping_parallel: u32,
     ping_url: String,
+    #[serde(skip_serializing)]
     user_rules: String,
+    sets: Vec<Value>,
+    routing_for: BTreeMap<String, String>,
     processes: String,
     processes_mode: String,
     direct_ports: String,
@@ -101,6 +104,8 @@ impl Default for Settings {
             ping_parallel: 16,
             ping_url: String::new(),
             user_rules: String::new(),
+            sets: Vec::new(),
+            routing_for: BTreeMap::new(),
             processes: String::new(),
             processes_mode: "exclude".into(),
             direct_ports: String::new(),
@@ -111,6 +116,30 @@ impl Default for Settings {
             expiry_notifications: false,
             extra: Default::default(),
         }
+    }
+}
+
+impl Settings {
+    fn migrate(&mut self) {
+        let old = std::mem::take(&mut self.user_rules);
+        if !old.trim().is_empty() {
+            self.sets.push(json!({ "id": "oldtext", "name": t("Свои правила mihomo", "Own mihomo rules"), "action": "proxy", "enabled": true, "text": old }));
+        }
+    }
+
+    fn rules(&self) -> String {
+        let on = self.sets.iter().filter(|r| r["enabled"] != false);
+        on.filter_map(|r| r["text"].as_str()).filter(|x| !x.trim().is_empty()).collect::<Vec<_>>().join("\n")
+    }
+
+    fn set_rules(&mut self, text: String) {
+        self.sets.retain(|r| r["text"].as_str().unwrap_or_default().trim().is_empty());
+        self.user_rules = text;
+        self.migrate();
+    }
+
+    fn mode(&self, sub: &str) -> &str {
+        self.routing_for.get(sub).unwrap_or(&self.routing_mode)
     }
 }
 
@@ -152,7 +181,10 @@ fn save_body(id: &str, text: &str) -> Result<(), String> {
 
 impl State {
     fn load() -> State {
-        std::fs::read_to_string(dir().join("state.json")).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default()
+        let mut st: State =
+            std::fs::read_to_string(dir().join("state.json")).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
+        st.settings.migrate();
+        st
     }
 
     fn save(&self) {
@@ -173,7 +205,7 @@ fn host(url: &str) -> &str {
 
 fn sub_name(s: &Sub) -> String {
     if is_local(s) {
-        return t("Свои серверы", "My servers").into();
+        return t("Свои серверы", "Your servers").into();
     }
     s.title.clone().unwrap_or_else(|| host(&s.url).to_string())
 }
@@ -302,7 +334,9 @@ fn span(secs: u64) -> String {
     match m {
         0 => t("меньше минуты", "under a minute").into(),
         1..60 => tr!("{} мин", "{} min", m),
+        _ if m < 1440 && m % 60 == 0 => tr!("{} ч", "{} h", m / 60),
         _ if m < 1440 => tr!("{} ч {} мин", "{} h {} min", m / 60, m % 60),
+        _ if m % 1440 < 60 => tr!("{} дн", "{} d", m / 1440),
         _ => tr!("{} дн {} ч", "{} d {} h", m / 1440, m % 1440 / 60),
     }
 }
@@ -389,8 +423,8 @@ fn print_subs(st: &State, c: &Catalog, only: Option<usize>) {
 const KEYS: &[(&str, &str, &str)] = &[
     (
         "routing",
-        "маршруты: subscription — как в подписке, smart — российское напрямую, global — всё через сервер",
-        "routing: subscription — as the subscription says, smart — Russian sites direct, global — everything through the server",
+        "всё, чего нет в маршрутах: subscription — как в подписке, smart — российское напрямую, global — через VPN, direct — напрямую; для одной подписки: set routing smart <подписка>",
+        "everything your routes don't cover: subscription — as the subscription says, smart — Russian sites direct, global — via VPN, direct — directly; for one subscription: set routing smart <subscription>",
     ),
     (
         "mode",
@@ -401,7 +435,7 @@ const KEYS: &[(&str, &str, &str)] = &[
     (
         "kill-switch",
         "защита от утечки трафика в режиме tun: без сервера интернет блокируется",
-        "leak protection in tun mode: no server, no internet",
+        "leak protection in tun mode: blocks internet if the VPN drops",
     ),
     ("mtu", "MTU для tun, 0 — автоматически", "tun MTU, 0 — automatic"),
     ("dns", "свои DNS-серверы через запятую; пусто — из подписки", "own DNS servers, comma separated; empty — from the subscription"),
@@ -426,21 +460,21 @@ const KEYS: &[(&str, &str, &str)] = &[
     ),
     (
         "ping-mode",
-        "пинг: proxy — через сервер, proxy2 — повторный через сервер, tcp — до сервера, icmp — ICMP",
-        "ping: proxy — through the server, proxy2 — repeated through the server, tcp — to the server, icmp — ICMP",
+        "пинг: proxy — через сервер, proxy2 — повторный через сервер, tcp — до сервера, icmp — ICMP (не Windows)",
+        "ping: proxy — through the server, proxy2 — repeated through the server, tcp — to the server, icmp — ICMP (Linux/macOS)",
     ),
     ("ping-timeout", "таймаут пинга, с", "ping timeout, s"),
     ("ping-parallel", "сколько серверов пинговать одновременно", "how many servers to ping at once"),
     ("ping-url", "страница для пинга через сервер; пусто — по умолчанию", "page to ping through the server; empty — default"),
     (
         "rules",
-        "свои правила (синтаксис mihomo) из файла или - (stdin); off — без правил",
-        "own rules (mihomo syntax) from a file or - (stdin); off — none",
+        "свой маршрут текстом (строки mihomo) из файла или - (stdin); off — без него",
+        "your own text route (mihomo lines) from a file or - (stdin); off — none",
     ),
     (
         "processes",
-        "Windows, tun: имена процессов через запятую (chrome.exe, steam.exe); off — пусто",
-        "Windows, tun: process names, comma separated (chrome.exe, steam.exe); off — none",
+        "Linux и Windows, режим «Весь трафик»: имена процессов через запятую (chrome.exe, steam.exe); off — пусто",
+        "Linux and Windows, TUN mode: process names, comma separated (chrome.exe, steam.exe); off — none",
     ),
     (
         "direct-ports",
@@ -475,7 +509,10 @@ fn chain_label(st: &State) -> String {
 fn value_of(st: &State, key: &str) -> String {
     let s = &st.settings;
     match key {
-        "routing" => s.routing_mode.clone(),
+        "routing" => {
+            let own = st.subs.iter().filter_map(|x| Some(format!("{}: {}", sub_name(x), s.routing_for.get(&x.id)?)));
+            std::iter::once(s.routing_mode.clone()).chain(own).collect::<Vec<_>>().join(" · ")
+        }
         "mode" => s.conn_mode.clone(),
         "port" => s.port.to_string(),
         "kill-switch" => on_off(s.kill_switch),
@@ -489,12 +526,12 @@ fn value_of(st: &State, key: &str) -> String {
         "fragment-interval" => s.fragment_interval.clone(),
         "chain" => chain_label(st),
         "ping-mode" => s.ping_mode.clone(),
-        "ping-timeout" => s.ping_timeout.to_string(),
+        "ping-timeout" => tr!("{} с", "{} s", s.ping_timeout),
         "ping-parallel" => s.ping_parallel.to_string(),
         "ping-url" => s.ping_url.clone(),
-        "rules" => match s.user_rules.lines().filter(|l| !l.trim().is_empty()).count() {
+        "rules" => match s.rules().lines().filter(|l| !l.trim().is_empty()).count() {
             0 => "off".into(),
-            n => tr!("{} строк", "{} lines", n),
+            n => format!("{n} {}", rv_core::lang::forms(n, "строка", "строки", "строк", "line", "lines")),
         },
         "processes" => {
             if s.processes.is_empty() {
@@ -596,7 +633,23 @@ fn set_cmd(st: &mut State, key: &str, value: &str) -> Result<(), String> {
     let reset = value == "default";
     let s = &mut st.settings;
     match key {
-        "routing" => s.routing_mode = if reset { d.routing_mode } else { one_of(value, &["subscription", "smart", "global", "direct"])? },
+        "routing" => {
+            let (mode, sub) = value.trim().split_once(' ').unwrap_or((value.trim(), ""));
+            let reset = mode == "default";
+            let mode = if reset { d.routing_mode } else { one_of(mode, &["subscription", "smart", "global", "direct"])? };
+            if sub.is_empty() {
+                s.routing_mode = mode;
+            } else {
+                let i = find_sub(st, sub, true).ok_or_else(|| tr!("Нет подписки «{}»", "No subscription \"{}\"", sub))?;
+                let id = st.subs[i].id.clone();
+                let own = &mut st.settings.routing_for;
+                if reset {
+                    own.remove(&id)
+                } else {
+                    own.insert(id, mode)
+                };
+            }
+        }
         "mode" => s.conn_mode = if reset { d.conn_mode } else { one_of(value, &["proxy", "tun"])? },
         "port" => s.port = if reset { d.port } else { number(value, 1, 65535)? as u16 },
         "kill-switch" => s.kill_switch = if reset { d.kill_switch } else { flag(value)? },
@@ -658,7 +711,7 @@ fn set_cmd(st: &mut State, key: &str, value: &str) -> Result<(), String> {
             }
             s.ping_url = v;
         }
-        "rules" => s.user_rules = if reset || value.eq_ignore_ascii_case("off") { String::new() } else { read_input(value)? },
+        "rules" => s.set_rules(if reset || value.eq_ignore_ascii_case("off") { String::new() } else { read_input(value)? }),
         "processes" => {
             let list = if reset || value.eq_ignore_ascii_case("off") { Vec::new() } else { rv_core::procroute::parse_list(value)? };
             s.processes = list.join(", ");
@@ -689,13 +742,13 @@ fn kill_switch_proxy() -> &'static str {
 fn options(st: &State, sub: &Sub) -> Result<Value, String> {
     let s = &st.settings;
     let mut o = json!({
-        "routingMode": s.routing_mode,
+        "routingMode": s.mode(&sub.id),
         "pingUrl": s.ping_url,
         "pingTimeout": s.ping_timeout,
         "fakeDns": s.fake_dns,
         "ipv4Only": s.ipv4_only,
         "serverDns": s.server_dns,
-        "userRules": s.user_rules,
+        "userRules": s.rules(),
         "processes": s.processes,
         "processesMode": s.processes_mode,
         "directPorts": s.direct_ports,
@@ -721,10 +774,11 @@ fn client(st: &State, chosen: &str) -> fetch::Client {
     #[cfg(windows)]
     let os = "Windows".to_string();
     fetch::Client {
-        agent: Some(if chosen == "happ" { "Happ/4.3.0".into() } else { format!("ryNet/{} ({os})", VERSION.trim()) }),
+        agent: Some(if chosen == "happ" { "Happ/4.3.0".into() } else { format!("ryNet/{} ({os})", VERSION) }),
         headers: Vec::new(),
         hwid: s.send_hwid.then(|| Some(s.hwid.clone()).filter(|h| !h.trim().is_empty()).unwrap_or_else(store::hwid)),
         happ_retry: chosen == "rynet",
+        plugin: None,
     }
 }
 
@@ -732,14 +786,14 @@ fn subscription_headers(text: &str) -> Result<Vec<(String, String)>, String> {
     let mut out = Vec::new();
     for line in text.lines().filter(|s| !s.trim().is_empty()) {
         let Some((name, value)) = line.split_once(':') else {
-            return Err("Headers: Name: value".into());
+            return Err(tr!("Заголовок «{}»: нужен вид «Имя: значение»", "Header “{}” must look like “Name: value”", line.trim()));
         };
         let (name, value) = (name.trim(), value.trim());
         if name.is_empty()
             || !name.bytes().all(|b| b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&b))
             || value.chars().any(|c| c.is_control() && c != '\t')
         {
-            return Err("Invalid subscription header".into());
+            return Err(tr!("Недопустимый заголовок «{}»", "Invalid header “{}”", name));
         }
         out.push((name.into(), value.into()));
     }
@@ -755,6 +809,7 @@ fn fetch_sub(st: &mut State, url: &str, id: Option<&str>) -> Result<usize, Strin
         .or_else(|| st.settings.extra.get("subHeaders").and_then(Value::as_str))
         .unwrap_or("");
     client.headers = subscription_headers(headers)?;
+    client.plugin = id.and_then(|id| st.settings.extra.get("subPlugins")?.get(id)?.as_str().map(str::to_string));
     let (mut sub, text) = fetch::download(url, id, &client)?;
     if let Some(old) = previous {
         sub.client_override = old.client_override.clone();
@@ -874,6 +929,10 @@ fn remove_cmd(st: &mut State, arg: &str) -> Result<(), String> {
         let s = st.subs.remove(i);
         let _ = std::fs::remove_file(body_path(&s.id)?);
         st.pings.remove(&s.id);
+        st.settings.routing_for.remove(&s.id);
+        if let Some(all) = st.settings.extra.get_mut("subPlugins").and_then(Value::as_object_mut) {
+            all.remove(&s.id);
+        }
         st.geo_pending.retain(|g| *g != s.id);
         if st.sub.as_deref() == Some(s.id.as_str()) {
             st.sub = None;
@@ -977,7 +1036,7 @@ fn ping_cmd(st: &mut State, args: &[String]) -> Result<i32, String> {
     };
     let rt = runtime()?;
     let mut rx = events();
-    let tx = core::spawn();
+    let tx = core::spawn(false);
     let w = chosen.iter().map(|v| width(&v.remarks)).max().unwrap_or(0).min(40);
     let mut results: Vec<(usize, String, Value)> = Vec::new();
     for sub in 0..st.subs.len() {
@@ -988,6 +1047,7 @@ fn ping_cmd(st: &mut State, args: &[String]) -> Result<i32, String> {
         let tune = options(st, &st.subs[sub])?;
         let parallel = (st.settings.ping_parallel as usize).min(names.len()).max(1);
         let _ = tx.send(Cmd::Ping {
+            ticket: core::PING_CANCEL.ticket(),
             generation: 0,
             text: c.bodies[sub].clone(),
             names,
@@ -1089,6 +1149,9 @@ fn control(listener: TcpListener, token: String, tx: mpsc::UnboundedSender<Cmd>,
                     json!({ "connected": shared.connected.load(Ordering::Relaxed), "since": shared.since.load(Ordering::Relaxed), "up": get(Slot::Up), "down": get(Slot::Down) })
                 );
             }
+            "traffic" => {
+                let _ = writeln!(s, "{}", rv_core::traffic::snapshot());
+            }
             "stop" => {
                 let _ = tx.send(Cmd::Stop);
                 std::mem::forget(s);
@@ -1137,6 +1200,7 @@ fn connect_cmd(st: &mut State, args: &[String]) -> Result<i32, String> {
             "--routing" => {
                 let v = value()?;
                 set_cmd(st, "routing", &v)?;
+                st.settings.routing_for.clear();
             }
             _ if name.starts_with("--") => return Err(tr!("Неизвестный параметр {}", "Unknown option {}", name)),
             _ => server = Some(a.to_string()),
@@ -1197,7 +1261,14 @@ fn connect_cmd(st: &mut State, args: &[String]) -> Result<i32, String> {
 
     let rt = runtime()?;
     let mut rx = events();
-    let tx = core::spawn();
+    let tx = core::spawn(false);
+    #[cfg(any(target_os = "linux", windows))]
+    rv_desktop::netwatch::start({
+        let tx = tx.clone();
+        Box::new(move |online| {
+            let _ = tx.send(Cmd::Network(online));
+        })
+    });
     let shared = Arc::new(Shared { connected: AtomicBool::new(false), since: AtomicU64::new(0) });
     let listener = TcpListener::bind("127.0.0.1:0").map_err(|e| e.to_string())?;
     let token = store::new_id();
@@ -1228,10 +1299,14 @@ fn connect_cmd(st: &mut State, args: &[String]) -> Result<i32, String> {
         port,
         kill_switch: use_tun && st.settings.kill_switch,
         mtu: if (1280..=9000).contains(&st.settings.mtu) { st.settings.mtu as usize } else { 9000 },
+        keep: true,
+        keep_flows: false,
     });
     let code = rt.block_on(async {
         #[cfg(unix)]
         let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()).ok();
+        #[cfg(windows)]
+        let mut closed = tokio::signal::windows::ctrl_close().ok();
         let mut stopping = false;
         loop {
             #[cfg(unix)]
@@ -1242,7 +1317,12 @@ fn connect_cmd(st: &mut State, args: &[String]) -> Result<i32, String> {
                 }
             };
             #[cfg(windows)]
-            let terminate = std::future::pending::<Option<()>>();
+            let terminate = async {
+                match closed.as_mut() {
+                    Some(s) => s.recv().await,
+                    None => std::future::pending().await,
+                }
+            };
             tokio::select! {
                 ev = rx.recv() => {
                     let Some(ev) = ev else { return 1 };
@@ -1262,7 +1342,13 @@ fn connect_cmd(st: &mut State, args: &[String]) -> Result<i32, String> {
                                 return 1;
                             }
                         }
+                        Some("retrying") => {
+                            shared.connected.store(false, Ordering::Relaxed);
+                            let secs = ev["inMs"].as_u64().unwrap_or(0) / 1000;
+                            eprintln!("{}", tr!("{}. Следующая попытка через {} с", "{}. Next try in {} s", ev["message"].as_str().unwrap_or_default(), secs));
+                        }
                         Some("failing") => eprintln!("{}", t("Соединения через сервер не проходят", "Connections through the server are failing")),
+                        Some("recovered") => println!("{}", t("Сервер снова отвечает", "The server answers again")),
                         Some("stopped") => {
                             println!("{}", t("Отключено", "Disconnected"));
                             return 0;
@@ -1283,8 +1369,26 @@ fn connect_cmd(st: &mut State, args: &[String]) -> Result<i32, String> {
             }
         }
     });
+    #[cfg(windows)]
+    tun::close();
     let _ = std::fs::remove_file(live_path());
     Ok(code)
+}
+
+fn traffic_cmd() -> Result<(), String> {
+    let (_, out) = ask("traffic", Duration::from_secs(3)).ok_or_else(|| t("Не подключено", "Not connected").to_string())?;
+    let mut rows: Vec<Value> = serde_json::from_str(out.trim()).unwrap_or_default();
+    rows.sort_by_key(|r| r["ago"].as_u64());
+    for r in rows {
+        let to = match r["to"].as_str().unwrap_or_default() {
+            "direct" => t("напрямую", "direct"),
+            "block" => t("блок", "blocked"),
+            _ => t("через VPN", "via VPN"),
+        };
+        let line = format!("{}  {}", r["host"].as_str().unwrap_or_default(), r["app"].as_str().unwrap_or_default());
+        println!("{}  {:>8}  {}", pad(to, 9), size(r["bytes"].as_u64().unwrap_or_default()), line.trim());
+    }
+    Ok(())
 }
 
 fn status_cmd(st: &State) -> Result<(), String> {
@@ -1319,7 +1423,7 @@ fn status_cmd(st: &State) -> Result<(), String> {
     }
     println!("{}", t("Не подключено", "Not connected"));
     #[cfg(windows)]
-    if tun::leftover() == Some(true) {
+    if tun::leftover() == Some(false) {
         println!(
             "{}",
             t(
@@ -1328,7 +1432,6 @@ fn status_cmd(st: &State) -> Result<(), String> {
             )
         );
     }
-    #[cfg(unix)]
     if tun::leftover() == Some(true) {
         println!(
             "{}",
@@ -1380,12 +1483,12 @@ fn disconnect_cmd() -> Result<(), String> {
             return Err(tun_hint());
         }
         if tun::clear_leftover() {
-            println!("{}", t("Снято правило DNS, оставшееся от прошлого подключения", "Removed the DNS rule left by the last connection"));
+            println!("{}", t("Сняты правила, оставшиеся от прошлого подключения", "Removed the rules left by the last connection"));
             return Ok(());
         }
         return Err(t(
-            "Не удалось снять правило DNS, оставшееся от прошлого подключения (подробности в core.log)",
-            "Could not remove the DNS rule left by the last connection (see core.log)",
+            "Не удалось снять правила, оставшиеся от прошлого подключения (подробности в core.log)",
+            "Could not remove the rules left by the last connection (see core.log)",
         )
         .into());
     }
@@ -1408,9 +1511,10 @@ ryNet {v} — клиент ryNet для терминала
   use <номер|имя>            выбрать сервер
 
 Подключение
-  connect [номер|имя] [--tun|--proxy] [--port N] [--routing subscription|smart|global]
+  connect [номер|имя] [--tun|--proxy] [--port N] [--routing subscription|smart|global|direct]
                              подключиться; работает до Ctrl+C или disconnect
   status                     состояние подключения и трафик
+  traffic                    какие сайты и приложения куда идут
   disconnect                 отключиться
 
 Настройки
@@ -1420,10 +1524,11 @@ ryNet {v} — клиент ryNet для терминала
 Плагины протоколов и транспортов
   plugin                     список, разрешения и ошибки
   plugin install <файл.rnp> [--grant net_any,net_lan,memory,keepalive]
-                             поставить; опасные разрешения — только перечисленные
+                             установить; опасные разрешения — только перечисленные
   plugin enable|disable <плагин>
   plugin grant|deny <плагин> <разрешение>
   plugin set <плагин> <ключ> <значение>   общая настройка плагина
+  plugin use <плагин> <подписка> [off]    менять этой подписке название и серверы
   plugin logs <плагин> [--clear]
   plugin remove <плагин>
   plugin pack <модуль.wasm> [файл.rnp]   упаковать собранный плагин для раздачи
@@ -1444,13 +1549,14 @@ Subscriptions and servers
   remove <subscription|server>  remove a subscription or one of your own servers
   list                       subscriptions and numbered servers; * — selected
   ping [subscription|server …] [--mode proxy|proxy2|tcp|icmp]
-                             measure latency; no arguments — all servers
+                             measure ping; no arguments — all servers
   use <number|name>          select a server
 
 Connection
-  connect [number|name] [--tun|--proxy] [--port N] [--routing subscription|smart|global]
+  connect [number|name] [--tun|--proxy] [--port N] [--routing subscription|smart|global|direct]
                              connect; runs until Ctrl+C or disconnect
   status                     connection state and traffic
+  traffic                    which sites and apps go where
   disconnect                 disconnect
 
 Settings
@@ -1464,6 +1570,7 @@ Protocol and transport plugins
   plugin enable|disable <plugin>
   plugin grant|deny <plugin> <permission>
   plugin set <plugin> <key> <value>   a plugin-wide setting
+  plugin use <plugin> <subscription> [off]   let it change the subscription's name and servers
   plugin logs <plugin> [--clear]
   plugin remove <plugin>
   plugin pack <module.wasm> [file.rnp]   package a built plugin for sharing
@@ -1475,7 +1582,7 @@ Language: RYNET_LANG=ru|en. tun mode on Linux needs CAP_NET_ADMIN
 
 fn help() {
     let text = if english() { HELP_EN } else { HELP_RU };
-    print!("{}", text.replace("{v}", VERSION.trim()).replace("{dir}", &dir().display().to_string()));
+    print!("{}", text.replace("{v}", VERSION).replace("{dir}", &dir().display().to_string()));
 }
 
 #[cfg(unix)]
@@ -1505,7 +1612,7 @@ fn find_plugin(q: &str) -> Result<Value, String> {
                 || m["protocols"].as_array().into_iter().flatten().any(|x| x.as_str().is_some_and(|s| s.eq_ignore_ascii_case(&q)))
         })
         .cloned()
-        .ok_or_else(|| tr!("Нет плагина «{}». Список: rynet-cli plugin", "No plugin \"{}\". List: rynet-cli plugin", q))
+        .ok_or_else(|| tr!("Нет плагина «{}». Список: rynet-cli plugin", "No plugin “{}”. List: rynet-cli plugin", q))
 }
 
 #[cfg(feature = "plugins")]
@@ -1515,6 +1622,7 @@ fn danger_label(k: &str) -> &'static str {
         "net_lan" => t("локальная сеть", "local network"),
         "memory" => t("больше 64 МБ памяти", "over 64 MB of memory"),
         "keepalive" => t("таймеры в простое (батарея)", "idle timers (battery)"),
+        "routes" => t("свои маршруты", "its own routes"),
         _ => "?",
     }
 }
@@ -1545,7 +1653,7 @@ fn print_plugin(p: &Value) {
 }
 
 #[cfg(feature = "plugins")]
-fn plugin_cmd(rest: &[String]) -> Result<(), String> {
+fn plugin_cmd(st: &mut State, rest: &[String]) -> Result<(), String> {
     let sub = rest.first().map_or("list", String::as_str);
     let arg = |i: usize, usage: &str| {
         rest.get(i).cloned().ok_or_else(|| tr!("Использование: rynet-cli plugin {}", "Usage: rynet-cli plugin {}", usage))
@@ -1558,7 +1666,7 @@ fn plugin_cmd(rest: &[String]) -> Result<(), String> {
                 println!(
                     "{}",
                     t(
-                        "Плагинов нет. Поставить: rynet-cli plugin install <файл.rnp>",
+                        "Плагинов нет. Установить: rynet-cli plugin install <файл.rnp>",
                         "No plugins. Install one: rynet-cli plugin install <file.rnp>"
                     )
                 );
@@ -1645,6 +1753,29 @@ fn plugin_cmd(rest: &[String]) -> Result<(), String> {
             }
             print_plugin(&rv_core::plugin::set_denied(p["manifest"]["id"].as_str().unwrap_or_default(), denied)?);
         }
+        "use" => {
+            let usage = "use <plugin> <subscription> [off]";
+            let p = find_plugin(&arg(1, usage)?)?;
+            let name = arg(2, usage)?;
+            let on = rest.get(3).is_none_or(|v| v != "off");
+            let i = find_sub(st, &name, true).ok_or_else(|| tr!("Нет подписки «{}»", "No subscription \"{}\"", name))?;
+            let (id, url) = (st.subs[i].id.clone(), st.subs[i].url.clone());
+            if !p["manifest"]["subscriptions"].as_bool().unwrap_or(false) || is_local(&st.subs[i]) || url.starts_with("plugin://") {
+                return Err(t("Этот плагин не меняет эту подписку", "This plugin can't change this subscription").into());
+            }
+            let mut all = st.settings.extra.get("subPlugins").and_then(Value::as_object).cloned().unwrap_or_default();
+            if on {
+                all.insert(id.clone(), p["manifest"]["id"].clone());
+            } else if all.get(&id) == Some(&p["manifest"]["id"]) {
+                all.remove(&id);
+            }
+            st.settings.extra.insert("subPlugins".into(), Value::Object(all));
+            st.save();
+            let i = fetch_sub(st, &url, Some(&id))?;
+            st.save();
+            let c = catalog(st);
+            print_subs(st, &c, Some(i));
+        }
         "set" => {
             let usage = "set <plugin> <key> <value>";
             let p = find_plugin(&arg(1, usage)?)?;
@@ -1714,10 +1845,10 @@ fn run(args: &[String]) -> Result<i32, String> {
     match cmd {
         "" | "help" | "--help" | "-h" => help(),
         #[cfg(feature = "plugins")]
-        "plugin" | "plugins" => plugin_cmd(rest)?,
+        "plugin" | "plugins" => plugin_cmd(&mut st, rest)?,
         #[cfg(not(feature = "plugins"))]
         "plugin" | "plugins" => return Err(rv_core::plugin::call(cmd, &Value::Null, None).unwrap_err()),
-        "--version" | "-V" | "version" => println!("rynet-cli {}", VERSION.trim()),
+        "--version" | "-V" | "version" => println!("rynet-cli {}", VERSION),
         "add" => {
             need(1, t("add <ссылка|файл|->", "add <link|file|->"))?;
             add_cmd(&mut st, &rest[0])?;
@@ -1741,6 +1872,7 @@ fn run(args: &[String]) -> Result<i32, String> {
         }
         "connect" | "up" => return connect_cmd(&mut st, rest),
         "status" => status_cmd(&st)?,
+        "traffic" => traffic_cmd()?,
         "disconnect" | "down" => disconnect_cmd()?,
         "settings" | "config" => settings_cmd(&st),
         "set" => {
@@ -1766,6 +1898,8 @@ fn main() {
     unsafe {
         libc::signal(libc::SIGPIPE, libc::SIG_DFL);
     }
+    #[cfg(unix)]
+    rv_desktop::raise_open_files();
     let en = match std::env::var("RYNET_LANG").ok().as_deref() {
         Some("en") => true,
         Some("ru") => false,
@@ -1794,6 +1928,33 @@ mod settings_tests {
         assert_eq!(options(&state, &sub).unwrap()["ipv4Only"], true);
         set_cmd(&mut state, "ipv4-only", "default").unwrap();
         assert_eq!(options(&state, &sub).unwrap()["ipv4Only"], false);
+    }
+
+    #[test]
+    fn routing_and_rules_follow_the_routes_model() {
+        let old = json!({ "settings": { "routingMode": "smart", "userRules": "GEOSITE,x,DIRECT\nMATCH,PROXY" }, "subs": [{ "id": "a", "url": "https://a.example/s" }, { "id": "b", "url": "https://b.example/s" }] });
+        let mut st: State = serde_json::from_value(old).unwrap();
+        st.settings.migrate();
+        let opts = |st: &State, i: usize| {
+            let o = options(st, &st.subs[i]).unwrap();
+            (o["routingMode"].as_str().unwrap().to_string(), o["userRules"].as_str().unwrap().to_string())
+        };
+        assert_eq!(opts(&st, 0), ("smart".into(), "GEOSITE,x,DIRECT\nMATCH,PROXY".into()));
+        let saved = serde_json::to_value(&st).unwrap();
+        assert!(saved["settings"].get("userRules").is_none() && saved["settings"]["sets"][0]["id"] == "oldtext");
+        let mut st: State = serde_json::from_value(saved).unwrap();
+        st.settings.migrate();
+        assert_eq!(st.settings.sets.len(), 1);
+        set_cmd(&mut st, "routing", "direct b.example").unwrap();
+        assert_eq!((opts(&st, 0).0, opts(&st, 1).0), ("smart".into(), "direct".into()));
+        assert_eq!(value_of(&st, "routing"), "smart · b.example: direct");
+        assert!(set_cmd(&mut st, "routing", "direct nothing").is_err() && set_cmd(&mut st, "routing", "x").is_err());
+        set_cmd(&mut st, "routing", "default b.example").unwrap();
+        set_cmd(&mut st, "routing", "default").unwrap();
+        assert_eq!((value_of(&st, "routing"), st.settings.routing_for.len()), ("subscription".into(), 0));
+        st.settings.sets.push(json!({ "id": "k", "domains": ["a.com"], "enabled": true }));
+        set_cmd(&mut st, "rules", "off").unwrap();
+        assert_eq!((opts(&st, 0).1.as_str(), st.settings.sets.len(), value_of(&st, "rules").as_str()), ("", 1, "off"));
     }
 }
 

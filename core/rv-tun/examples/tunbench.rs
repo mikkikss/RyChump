@@ -228,7 +228,7 @@ mod linux {
         assert!(fd >= 0, "open /dev/net/tun: {}", io::Error::last_os_error());
         let mut ifr = [0u8; 40];
         ifr[..name.len()].copy_from_slice(name.as_bytes());
-        let flags: i16 = 0x0001 | 0x1000;
+        let flags = 0x0001 | 0x1000 | if std::env::var_os("GSO").is_some() { 0x4000 } else { 0i16 };
         ifr[16..18].copy_from_slice(&flags.to_ne_bytes());
         let r = unsafe { libc::ioctl(fd, 0x400454ca, ifr.as_mut_ptr()) };
         assert!(r == 0, "TUNSETIFF: {} (запускать под unshare -rn)", io::Error::last_os_error());
@@ -298,7 +298,7 @@ mod linux {
             let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
             let local = tokio::task::LocalSet::new();
             let (_net_tx, net_rx) = watch::channel(0u64);
-            let cfg = rv_tun::Config { fd, mtu, v4: Some((LOCAL, PEER)), v6: None, network: net_rx, stack: kind };
+            let cfg = rv_tun::Config { fd, mtu, v4: Some((LOCAL, PEER)), v6: None, network: net_rx, stack: kind, tso: true };
             local.block_on(&rt, async move {
                 tokio::task::spawn_local(async move {
                     while let Some(Cmd::Usage(tx)) = cmd_rx.recv().await {
