@@ -71,6 +71,7 @@ import dev.yzewe.rynet.ui.chumpy.components.FloatingBottomBarReservedHeight
 import dev.yzewe.rynet.ui.chumpy.components.LocalBarReservedHeight
 import dev.yzewe.rynet.ui.chumpy.components.LocalConnectEffectTrigger
 import dev.yzewe.rynet.ui.chumpy.components.MainTab
+import dev.yzewe.rynet.ui.chumpy.components.NewYearAtmosphereOverlay
 import dev.yzewe.rynet.ui.chumpy.components.RefreshRateRequest
 import dev.yzewe.rynet.ui.chumpy.components.SettingsCategory
 import dev.yzewe.rynet.ui.chumpy.components.SystemBarsIconsDark
@@ -582,6 +583,13 @@ fun ChumpyMainShell(
                 } else {
                     bar()
                 }
+
+                NewYearAtmosphereOverlay(
+                    enabled = uiSettings.newYearMode,
+                    vpnUp = vpnUp,
+                    dimmed = !onHome,
+                    modifier = Modifier.fillMaxSize(),
+                )
             }
         }
     }

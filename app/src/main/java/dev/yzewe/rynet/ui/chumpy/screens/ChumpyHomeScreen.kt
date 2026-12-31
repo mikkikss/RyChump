@@ -459,6 +459,20 @@ fun ChumpyHomeScreen(
                                     style = MaterialTheme.typography.titleMedium,
                                     color = titleColor,
                                 )
+                                if (ui.newYearMode) {
+                                    Surface(
+                                        shape = CircleShape,
+                                        color = textScheme.primaryContainer.copy(alpha = 0.78f),
+                                        contentColor = textScheme.onPrimaryContainer,
+                                    ) {
+                                        Text(
+                                            text = "❄ 2027",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.SemiBold,
+                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                                        )
+                                    }
+                                }
                             }
                         }
                         val greeting = rememberGreetingText(ui)
@@ -631,11 +645,20 @@ internal fun rememberGreetingText(ui: ChumpyUiSettings): String? {
 }
 
 internal fun resolveHomeGreeting(ui: ChumpyUiSettings, hour: Int): String? {
-    fun defaultByHour(h: Int): String = when (h) {
-        in 5..11 -> tr("Доброе утро", "Good morning")
-        in 12..16 -> tr("Добрый день", "Good afternoon")
-        in 17..22 -> tr("Добрый вечер", "Good evening")
-        else -> tr("Доброй ночи", "Good night")
+    fun defaultByHour(h: Int): String = if (ui.newYearMode) {
+        when (h) {
+            in 0..4 -> tr("С Новым 2027 годом", "Happy New Year 2027")
+            in 5..11 -> tr("Снежного утра · 2027", "Snowy morning · 2027")
+            in 12..16 -> tr("С Новым годом", "Happy New Year")
+            else -> tr("Уютного вечера · 2027", "Cozy evening · 2027")
+        }
+    } else {
+        when (h) {
+            in 5..11 -> tr("Доброе утро", "Good morning")
+            in 12..16 -> tr("Добрый день", "Good afternoon")
+            in 17..22 -> tr("Добрый вечер", "Good evening")
+            else -> tr("Доброй ночи", "Good night")
+        }
     }
     return when (ui.greetingMode) {
         GreetingMode.HIDDEN -> null

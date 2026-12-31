@@ -283,6 +283,99 @@ fun ChumpyInterfaceScreen(
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
         val baseTheme = if (uiSettings.themeMode == ThemeMode.Amoled) ThemeMode.Dark else uiSettings.themeMode
+        val shellTrigger = LocalConnectEffectTrigger.current
+        SettingsGroup(
+            {
+                ToggleRow(
+                    title = tr("Новогодняя атмосфера 2027", "New Year 2027 atmosphere"),
+                    supporting = tr("Снегопад, гирлянда и праздничное приветствие", "Snowfall, fairy lights & holiday greeting"),
+                    icon = R.drawable.chumpy_ic_waving_hand,
+                    checked = uiSettings.newYearMode,
+                    onChange = { on ->
+                        onUiChange { it.copy(newYearMode = on) }
+                    },
+                )
+            },
+            {
+                val colors = MaterialTheme.colorScheme
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Surface(
+                        onClick = {
+                            onUiChange {
+                                it.copy(
+                                    newYearMode = true,
+                                    connectButtonStyle = ConnectButtonStyle.SNOW_GLOBE,
+                                    connectAnimationStyle = ConnectAnimationStyle.NEW_YEAR_SALUTE,
+                                )
+                            }
+                            shellTrigger?.invoke(Offset.Unspecified)
+                        },
+                        shape = RoundedCornerShape(14.dp),
+                        color = if (uiSettings.connectButtonStyle == ConnectButtonStyle.SNOW_GLOBE &&
+                            uiSettings.connectAnimationStyle == ConnectAnimationStyle.NEW_YEAR_SALUTE
+                        ) {
+                            colors.primaryContainer
+                        } else {
+                            colors.surfaceContainerHigh
+                        },
+                        contentColor = if (uiSettings.connectButtonStyle == ConnectButtonStyle.SNOW_GLOBE &&
+                            uiSettings.connectAnimationStyle == ConnectAnimationStyle.NEW_YEAR_SALUTE
+                        ) {
+                            colors.onPrimaryContainer
+                        } else {
+                            colors.onSurface
+                        },
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Text(
+                            text = tr("❄ Шар + Салют", "❄ Globe + Salute"),
+                            style = MaterialTheme.typography.labelLarge,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                        )
+                    }
+                    Surface(
+                        onClick = {
+                            onUiChange {
+                                it.copy(
+                                    newYearMode = true,
+                                    connectAnimationStyle = ConnectAnimationStyle.WINTER_FLURRY,
+                                )
+                            }
+                            shellTrigger?.invoke(Offset.Unspecified)
+                        },
+                        shape = RoundedCornerShape(14.dp),
+                        color = if (uiSettings.connectAnimationStyle == ConnectAnimationStyle.WINTER_FLURRY) {
+                            colors.primaryContainer
+                        } else {
+                            colors.surfaceContainerHigh
+                        },
+                        contentColor = if (uiSettings.connectAnimationStyle == ConnectAnimationStyle.WINTER_FLURRY) {
+                            colors.onPrimaryContainer
+                        } else {
+                            colors.onSurface
+                        },
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Text(
+                            text = tr("Снежный вихрь", "Winter flurry"),
+                            style = MaterialTheme.typography.labelLarge,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                        )
+                    }
+                }
+            },
+            isVisible = { idx -> idx != 1 || uiSettings.homeStyle == HomeStyle.CHUMPY },
+        )
+
         SettingsGroup(
             {
                 IconChoiceRow(

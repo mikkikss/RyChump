@@ -55,6 +55,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
@@ -280,6 +281,90 @@ private fun buildFineMistMotes(): List<FineMistMote> {
     }
 }
 
+private data class WinterFlurryFlake(
+    val angle: Float,
+    val speed: Float,
+    val radiusDp: Float,
+    val curl: Float,
+    val spin: Float,
+    val delay: Float,
+)
+
+private fun buildWinterFlurryFlakes(): List<WinterFlurryFlake> {
+    val rng = Random(20270)
+    return List(22) { idx ->
+        val spread = (idx / 22f) * (2f * PI.toFloat())
+        WinterFlurryFlake(
+            angle = spread + (rng.nextFloat() - 0.5f) * 0.25f,
+            speed = 0.28f + rng.nextFloat() * 0.62f,
+            radiusDp = 3.8f + rng.nextFloat() * 4.4f,
+            curl = (if (idx % 2 == 0) 1f else -1f) * (0.2f + rng.nextFloat() * 0.4f),
+            spin = (if (idx % 2 == 0) 1f else -1f) * (1.2f + rng.nextFloat() * 1.4f),
+            delay = rng.nextFloat() * 0.14f,
+        )
+    }
+}
+
+private data class SaluteBurst(
+    val xFrac: Float,
+    val yFrac: Float,
+    val start: Float,
+    val radiusFrac: Float,
+    val colorIdx: Int,
+    val sparks: List<SaluteSpark>,
+)
+
+private data class SaluteSpark(
+    val angle: Float,
+    val speed: Float,
+    val droopDp: Float,
+)
+
+private fun buildSaluteBursts(): List<SaluteBurst> {
+    val specs = listOf(
+        Triple(0.26f, 0.28f, 0.00f) to (0.23f to 0),
+        Triple(0.74f, 0.24f, 0.16f) to (0.25f to 1),
+        Triple(0.50f, 0.36f, 0.32f) to (0.29f to 2),
+    )
+    return specs.mapIndexed { bi, (pos, rc) ->
+        val rng = Random(20271 + bi * 97)
+        val (xf, yf, start) = pos
+        val (radF, colIdx) = rc
+        val sparks = List(18) { si ->
+            val a = (si / 18f) * (2f * PI.toFloat()) + (rng.nextFloat() - 0.5f) * 0.16f
+            SaluteSpark(
+                angle = a,
+                speed = 0.68f + rng.nextFloat() * 0.34f,
+                droopDp = 16f + rng.nextFloat() * 18f,
+            )
+        }
+        SaluteBurst(xf, yf, start, radF, colIdx, sparks)
+    }
+}
+
+private data class GlobeFlake(
+    val xFrac: Float,
+    val ySeed: Float,
+    val speed: Float,
+    val radiusDp: Float,
+    val sway: Float,
+    val alpha: Float,
+)
+
+private fun buildGlobeFlakes(): List<GlobeFlake> {
+    val rng = Random(20279)
+    return List(18) {
+        GlobeFlake(
+            xFrac = 0.12f + rng.nextFloat() * 0.76f,
+            ySeed = rng.nextFloat(),
+            speed = 0.14f + rng.nextFloat() * 0.16f,
+            radiusDp = 1.4f + rng.nextFloat() * 1.7f,
+            sway = 0.03f + rng.nextFloat() * 0.05f,
+            alpha = 0.48f + rng.nextFloat() * 0.42f,
+        )
+    }
+}
+
 @Composable
 fun ConnectEffectContainer(
     style: ConnectAnimationStyle,
@@ -355,6 +440,8 @@ fun ConnectEffectContainer(
             ConnectAnimationStyle.PRISM_RING -> 1300
             ConnectAnimationStyle.FINE_MIST -> 1450
             ConnectAnimationStyle.EDGE_FRAME -> 1350
+            ConnectAnimationStyle.WINTER_FLURRY -> 1500
+            ConnectAnimationStyle.NEW_YEAR_SALUTE -> 1650
             ConnectAnimationStyle.NONE -> 0
         }
         if (durationMs <= 0) {
@@ -371,6 +458,8 @@ fun ConnectEffectContainer(
     val particles = remember { buildExplosionParticles() }
     val auroraMotes = remember { buildAuroraMotes() }
     val mistMotes = remember { buildFineMistMotes() }
+    val winterFlakes = remember { buildWinterFlurryFlakes() }
+    val saluteBursts = remember { buildSaluteBursts() }
     val edgeFramePath = remember { Path() }
     val edgeSegPath = remember { Path() }
     val edgeMeasure = remember { PathMeasure() }
@@ -478,6 +567,17 @@ fun ConnectEffectContainer(
                             framePath = edgeFramePath,
                             segPath = edgeSegPath,
                             measure = edgeMeasure,
+                        )
+                        ConnectAnimationStyle.WINTER_FLURRY -> drawWinterFlurryOverlay(
+                            origin = resolvedOrigin,
+                            progress = p,
+                            flakes = winterFlakes,
+                            palette = palette,
+                        )
+                        ConnectAnimationStyle.NEW_YEAR_SALUTE -> drawNewYearSaluteOverlay(
+                            progress = p,
+                            bursts = saluteBursts,
+                            palette = palette,
                         )
                         ConnectAnimationStyle.NONE -> Unit
                     }
@@ -969,6 +1069,125 @@ private fun DrawScope.drawEdgeFrameOverlay(
     drawWrappedSegment(rightStart, rightEnd, Color.White.copy(alpha = 0.72f * fade), 2.8.dp.toPx())
 }
 
+private fun DrawScope.drawWinterFlurryOverlay(
+    origin: Offset,
+    progress: Float,
+    flakes: List<WinterFlurryFlake>,
+    palette: List<Color>,
+) {
+    val maxDim = max(size.width, size.height)
+    val bloomFade = sin((progress * 1.4f).coerceAtMost(1f) * PI.toFloat()).coerceIn(0f, 1f)
+    if (bloomFade > 0.01f) {
+        drawCircle(
+            brush = Brush.radialGradient(
+                colors = listOf(
+                    Color(0xFFDCEEFF).copy(alpha = 0.34f * bloomFade),
+                    palette[0].copy(alpha = 0.14f * bloomFade),
+                    Color.Transparent,
+                ),
+                center = origin,
+                radius = max(1f, maxDim * 0.34f * (0.4f + progress)),
+            ),
+            radius = maxDim * 0.34f * (0.4f + progress),
+            center = origin,
+        )
+    }
+
+    val stroke = 1.15.dp.toPx()
+    for (f in flakes) {
+        val local = ((progress - f.delay) / (1f - f.delay)).coerceIn(0f, 1f)
+        if (local <= 0.001f || local >= 0.999f) continue
+        val eased = 1f - (1f - local).pow(2.1f)
+        val alpha = sin(local * PI.toFloat()).coerceIn(0f, 1f) * 0.90f
+        val dist = f.speed * maxDim * 0.62f * eased
+        val ang = f.angle + f.curl * local
+        val cx = origin.x + cos(ang) * dist
+        val cy = origin.y + sin(ang) * dist - local * 28.dp.toPx()
+        drawSnowflakeCrystal(
+            center = Offset(cx, cy),
+            radius = f.radiusDp.dp.toPx() * (0.65f + 0.35f * (1f - local)),
+            rotationRad = f.spin * local * 2.2f,
+            color = Color(0xFFF2F8FF).copy(alpha = alpha),
+            strokeWidth = stroke,
+        )
+    }
+}
+
+private fun DrawScope.drawNewYearSaluteOverlay(
+    progress: Float,
+    bursts: List<SaluteBurst>,
+    palette: List<Color>,
+) {
+    val saluteColors = listOf(
+        Color(0xFFFFE29A), // champagne gold
+        Color(0xFFBFE4FF), // frost ice
+        palette[0], // theme primary
+    )
+    val minDim = min(size.width, size.height)
+    for (b in bursts) {
+        val local = ((progress - b.start) / (1f - b.start)).coerceIn(0f, 1f)
+        if (local <= 0.001f || local >= 0.999f) continue
+        val center = Offset(size.width * b.xFrac, size.height * b.yFrac)
+        val col = saluteColors[b.colorIdx]
+        val maxR = minDim * b.radiusFrac * 1.45f
+
+        if (local < 0.22f) {
+            // Slender ascending launch trail
+            val t = local / 0.22f
+            val startY = size.height * 0.88f
+            val curY = startY + (center.y - startY) * FastOutSlowInEasing.transform(t)
+            val tailY = curY + (1f - t) * 44.dp.toPx()
+            drawLine(
+                brush = Brush.verticalGradient(
+                    colors = listOf(col.copy(alpha = 0.82f * (1f - t * 0.3f)), Color.Transparent),
+                    startY = curY,
+                    endY = tailY,
+                ),
+                start = Offset(center.x, curY),
+                end = Offset(center.x, tailY),
+                strokeWidth = 2.dp.toPx(),
+                cap = StrokeCap.Round,
+            )
+        } else {
+            val bt = ((local - 0.22f) / 0.78f).coerceIn(0f, 1f)
+            val eased = 1f - (1f - bt).pow(2.4f)
+            val fade = (1f - bt).pow(1.25f)
+            if (bt < 0.25f) {
+                val flash = 1f - bt / 0.25f
+                drawCircle(
+                    brush = Brush.radialGradient(
+                        colors = listOf(Color.White.copy(alpha = 0.55f * flash), col.copy(alpha = 0.25f * flash), Color.Transparent),
+                        center = center,
+                        radius = max(1f, maxR * 0.45f),
+                    ),
+                    radius = maxR * 0.45f,
+                    center = center,
+                )
+            }
+            for (sp in b.sparks) {
+                val dist = maxR * sp.speed * eased
+                val tailDist = (dist - 22.dp.toPx() * (1f - bt * 0.7f)).coerceAtLeast(0f)
+                val droop = bt * bt * sp.droopDp.dp.toPx()
+                val tailDroop = (bt * 0.82f) * (bt * 0.82f) * sp.droopDp.dp.toPx()
+                val head = Offset(center.x + cos(sp.angle) * dist, center.y + sin(sp.angle) * dist + droop)
+                val tail = Offset(center.x + cos(sp.angle) * tailDist, center.y + sin(sp.angle) * tailDist + tailDroop)
+                drawLine(
+                    color = col.copy(alpha = 0.90f * fade),
+                    start = tail,
+                    end = head,
+                    strokeWidth = (2.1.dp * (0.5f + 0.5f * fade)).toPx(),
+                    cap = StrokeCap.Round,
+                )
+                drawCircle(
+                    color = Color.White.copy(alpha = 0.88f * fade),
+                    radius = (1.6.dp * fade).toPx().coerceAtLeast(0.5f),
+                    center = head,
+                )
+            }
+        }
+    }
+}
+
 @Composable
 fun HomeConnectButton(
     style: ConnectButtonStyle,
@@ -1058,6 +1277,13 @@ fun HomeConnectButton(
             modifier = modifier.then(trackCenter).testTag("home_connect_button"),
         )
         ConnectButtonStyle.EQUALIZER_BAR -> ConnectEqualizerBarButton(
+            status = status,
+            blocked = blocked,
+            statusLabel = statusLabel,
+            onClick = ::handleTap,
+            modifier = modifier.then(trackCenter).testTag("home_connect_button"),
+        )
+        ConnectButtonStyle.SNOW_GLOBE -> ConnectSnowGlobeButton(
             status = status,
             blocked = blocked,
             statusLabel = statusLabel,
@@ -2294,6 +2520,178 @@ private fun ConnectEqualizerBarButton(
 }
 
 @Composable
+private fun ConnectSnowGlobeButton(
+    status: Status,
+    blocked: Boolean,
+    statusLabel: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = MaterialTheme.colorScheme
+    val motion = MaterialTheme.motionScheme
+    val up = status == Status.On || blocked
+    val connecting = status == Status.Connecting
+    val active = up || connecting
+    val interactionSource = remember { MutableInteractionSource() }
+    val pressed by interactionSource.collectIsPressedAsState()
+    var taps by remember { mutableIntStateOf(0) }
+    val orbSize = if (isSmallScreen()) 196.dp else 224.dp
+
+    val topTint by animateColorAsState(
+        targetValue = when {
+            up -> colors.primary.copy(alpha = 0.92f)
+            connecting -> colors.primaryContainer.copy(alpha = 0.95f)
+            else -> colors.surfaceContainerHighest.withSurfaceOpacity()
+        },
+        animationSpec = motion.defaultEffectsSpec(),
+        label = "snow globe top",
+    )
+    val bottomTint by animateColorAsState(
+        targetValue = when {
+            up -> Color(0xFF0E2338).copy(alpha = 0.94f)
+            connecting -> colors.surfaceContainerHigh.copy(alpha = 0.95f)
+            else -> colors.surfaceContainer.withSurfaceOpacity()
+        },
+        animationSpec = motion.defaultEffectsSpec(),
+        label = "snow globe bottom",
+    )
+    val iconTint by animateColorAsState(
+        targetValue = when {
+            up -> Color.White
+            connecting -> colors.onPrimaryContainer
+            else -> colors.onSurfaceVariant
+        },
+        animationSpec = motion.defaultEffectsSpec(),
+        label = "snow globe icon",
+    )
+    val rimAlpha by animateFloatAsState(
+        targetValue = if (up) 0.72f else if (connecting) 0.55f else 0.34f,
+        animationSpec = motion.defaultEffectsSpec(),
+        label = "snow globe rim",
+    )
+    val onStage = LocalPageOnStage.current
+    val phaseState = rememberContinuousPhase(
+        running = true,
+        targetSpeed = when {
+            connecting -> 2.6f
+            up -> 1.0f
+            else -> 0.35f
+        },
+        onStage = onStage,
+        damping = 4.0f,
+    )
+    val flakes = remember { buildGlobeFlakes() }
+    val snowDrift = remember { Path() }
+
+    Surface(
+        onClick = {
+            taps++
+            onClick()
+        },
+        shape = CircleShape,
+        color = Color.Transparent,
+        interactionSource = interactionSource,
+        modifier = modifier
+            .sizeIn(maxWidth = orbSize, maxHeight = orbSize)
+            .aspectRatio(1f, matchHeightConstraintsFirst = true)
+            .semantics { contentDescription = statusLabel },
+    ) {
+        Box(
+            contentAlignment = Alignment.Center,
+            modifier = Modifier
+                .fillMaxSize()
+                .pressBounce(pressed, taps),
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(6.dp)
+                    .clip(CircleShape),
+            ) {
+                Canvas(Modifier.fillMaxSize()) {
+                    val w = size.width
+                    val h = size.height
+                    val phase = phaseState.value.toFloat()
+
+                    // Frosted winter interior gradient
+                    drawRect(
+                        brush = Brush.verticalGradient(
+                            colors = listOf(topTint, bottomTint),
+                        ),
+                    )
+                    // Subtle warm-champagne aura near upper center when active
+                    if (active) {
+                        drawCircle(
+                            brush = Brush.radialGradient(
+                                colors = listOf(
+                                    Color(0xFFFFE29A).copy(alpha = if (up) 0.24f else 0.14f),
+                                    Color.Transparent,
+                                ),
+                                center = Offset(w * 0.5f, h * 0.40f),
+                                radius = w * 0.44f,
+                            ),
+                            radius = w * 0.44f,
+                            center = Offset(w * 0.5f, h * 0.40f),
+                        )
+                    }
+
+                    // Swirling snowflakes inside the glass globe
+                    for (f in flakes) {
+                        val yf = (f.ySeed + phase * f.speed) % 1.0f
+                        val sx = f.xFrac * w + sin(phase * 1.4f + f.ySeed * 12f) * (w * f.sway)
+                        val sy = yf * h * 0.88f
+                        drawCircle(
+                            color = Color.White.copy(alpha = f.alpha * (if (active) 0.95f else 0.55f)),
+                            radius = f.radiusDp.dp.toPx(),
+                            center = Offset(sx, sy),
+                        )
+                    }
+
+                    // Soft snowbank silhouette at bottom of globe
+                    snowDrift.rewind()
+                    snowDrift.moveTo(0f, h * 0.80f)
+                    snowDrift.quadraticTo(w * 0.28f, h * 0.72f, w * 0.54f, h * 0.80f)
+                    snowDrift.quadraticTo(w * 0.78f, h * 0.86f, w, h * 0.76f)
+                    snowDrift.lineTo(w, h)
+                    snowDrift.lineTo(0f, h)
+                    snowDrift.close()
+                    drawPath(
+                        path = snowDrift,
+                        color = Color(0xFFF3F8FF).copy(alpha = if (up) 0.88f else 0.42f),
+                    )
+
+                    // Crisp glass highlight crescent top-left
+                    drawArc(
+                        color = Color.White.copy(alpha = 0.36f),
+                        startAngle = 198f,
+                        sweepAngle = 62f,
+                        useCenter = false,
+                        topLeft = Offset(w * 0.11f, h * 0.11f),
+                        size = Size(w * 0.78f, h * 0.78f),
+                        style = Stroke(width = 3.2.dp.toPx(), cap = StrokeCap.Round),
+                    )
+                }
+            }
+
+            // Outer glass rim ring
+            Canvas(Modifier.fillMaxSize().padding(5.dp)) {
+                drawCircle(
+                    color = (if (up) Color(0xFFFFE29A) else colors.outlineVariant).copy(alpha = rimAlpha),
+                    style = Stroke(width = if (up) 2.2.dp.toPx() else 1.2.dp.toPx()),
+                )
+            }
+
+            Icon(
+                painter = painterResource(R.drawable.chumpy_ic_power),
+                contentDescription = null,
+                tint = iconTint,
+                modifier = Modifier.size(44.dp),
+            )
+        }
+    }
+}
+
+@Composable
 fun ConnectButtonStylePreview(
     style: ConnectButtonStyle,
     selected: Boolean,
@@ -2432,6 +2830,23 @@ fun ConnectButtonStylePreview(
                             cap = StrokeCap.Round,
                         )
                     }
+                }
+                ConnectButtonStyle.SNOW_GLOBE -> Canvas(Modifier.size(30.dp)) {
+                    val r = size.minDimension * 0.44f
+                    drawCircle(color = fg.copy(alpha = 0.22f), radius = r)
+                    drawCircle(color = fg, radius = r, style = Stroke(width = 1.4.dp.toPx()))
+                    drawArc(
+                        color = fg.copy(alpha = 0.72f),
+                        startAngle = 200f,
+                        sweepAngle = 55f,
+                        useCenter = false,
+                        topLeft = Offset(center.x - r * 0.74f, center.y - r * 0.74f),
+                        size = Size(r * 1.48f, r * 1.48f),
+                        style = Stroke(width = 1.5.dp.toPx(), cap = StrokeCap.Round),
+                    )
+                    drawCircle(color = fg, radius = 1.4.dp.toPx(), center = Offset(center.x - 4.dp.toPx(), center.y - 2.dp.toPx()))
+                    drawCircle(color = fg, radius = 1.2.dp.toPx(), center = Offset(center.x + 4.dp.toPx(), center.y - 4.dp.toPx()))
+                    drawCircle(color = fg, radius = 1.3.dp.toPx(), center = Offset(center.x + 1.dp.toPx(), center.y + 2.dp.toPx()))
                 }
             }
         }

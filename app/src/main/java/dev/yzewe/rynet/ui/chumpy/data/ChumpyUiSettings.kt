@@ -26,7 +26,8 @@ enum class ConnectButtonStyle {
     ECLIPSE_DISC,
     ZEN_RIPPLE,
     MINIMAL_SWITCH,
-    EQUALIZER_BAR;
+    EQUALIZER_BAR,
+    SNOW_GLOBE;
 
     val isHeroCentered: Boolean
         get() = this == COOKIE_FLOWER ||
@@ -34,7 +35,8 @@ enum class ConnectButtonStyle {
             this == POWER_RING ||
             this == SQUIRCLE_HALO ||
             this == ECLIPSE_DISC ||
-            this == ZEN_RIPPLE
+            this == ZEN_RIPPLE ||
+            this == SNOW_GLOBE
 
     fun title(): String = when (this) {
         PILL_WAVE -> tr("Волна в пилюле", "Wavy pill")
@@ -47,6 +49,7 @@ enum class ConnectButtonStyle {
         ZEN_RIPPLE -> tr("Дзен-импульс", "Zen pulse")
         MINIMAL_SWITCH -> tr("Переключатель", "Tactile toggle")
         EQUALIZER_BAR -> tr("Ритм-линия", "Pulse bars")
+        SNOW_GLOBE -> tr("Снежный шар", "Snow globe")
     }
 
     fun summary(): String = when (this) {
@@ -60,6 +63,7 @@ enum class ConnectButtonStyle {
         ZEN_RIPPLE -> tr("Спокойные расходящиеся кольца и лаконичное ядро", "Calm expanding rings around a minimal core")
         MINIMAL_SWITCH -> tr("Минималистичный тумблер во всю ширину", "Full-width minimal toggle switch")
         EQUALIZER_BAR -> tr("Нижняя кнопка с плавными минималистичными штрихами", "Bottom pill with calm minimal rhythmic bars")
+        SNOW_GLOBE -> tr("Стеклянный шар со снегопадом и мягким зимним свечением", "Frosted glass snow globe with drifting flakes & warm rim")
     }
 }
 
@@ -74,6 +78,8 @@ enum class ConnectAnimationStyle {
     PRISM_RING,
     FINE_MIST,
     EDGE_FRAME,
+    WINTER_FLURRY,
+    NEW_YEAR_SALUTE,
     NONE;
 
     fun title(): String = when (this) {
@@ -87,6 +93,8 @@ enum class ConnectAnimationStyle {
         PRISM_RING -> tr("Стеклянное кольцо", "Glass halo")
         FINE_MIST -> tr("Тихая пыльца", "Quiet drift")
         EDGE_FRAME -> tr("Контур экрана", "Screen frame")
+        WINTER_FLURRY -> tr("Снежный вихрь", "Winter flurry")
+        NEW_YEAR_SALUTE -> tr("Новогодний салют", "Midnight fireworks")
         NONE -> tr("Без анимации", "Off")
     }
 
@@ -101,6 +109,8 @@ enum class ConnectAnimationStyle {
         PRISM_RING -> tr("Одно тонкое кольцо с лёгким призматическим переливом", "Single hairline ring with subtle glass dispersion")
         FINE_MIST -> tr("Редкие светящиеся точки, спокойно тающие вверху", "Sparse luminous motes drifting calmly upward")
         EDGE_FRAME -> tr("Тонкий световой импульс по периметру экрана", "Sleek light pulse tracing the screen perimeter")
+        WINTER_FLURRY -> tr("Порыв кристальных снежинок и лёгкая морозная дымка", "Graceful burst of crystalline snowflakes & frost mist")
+        NEW_YEAR_SALUTE -> tr("Элегантный салют из тонких золотых и ледяных искр", "Refined firework bursts of slender gold & frost sparks")
         NONE -> tr("Отключить эффект при подключении", "Disable connect effect")
     }
 }
@@ -198,6 +208,7 @@ data class ChumpyUiSettings(
     val customIconEpoch: Int = 0,
     val connectButtonStyle: ConnectButtonStyle = ConnectButtonStyle.PILL_WAVE,
     val connectAnimationStyle: ConnectAnimationStyle = ConnectAnimationStyle.LIQUID_WAVE,
+    val newYearMode: Boolean = true,
 )
 
 object ChumpyUiStore {
@@ -288,6 +299,7 @@ object ChumpyUiStore {
             .put(KEY_SHOW_HOME_LOSS, s.showHomeLoss)
             .put(KEY_CONNECT_BUTTON_STYLE, s.connectButtonStyle.name)
             .put(KEY_CONNECT_ANIMATION_STYLE, s.connectAnimationStyle.name)
+            .put(KEY_NEW_YEAR_MODE, s.newYearMode)
             .apply {
                 s.classicNavigationBar?.let { put(KEY_CLASSIC_NAVIGATION_BAR, it) }
                 s.smallScreen?.let { put(KEY_SMALL_SCREEN, it) }
@@ -341,6 +353,7 @@ object ChumpyUiStore {
                 showHomeLoss = o.optBoolean(KEY_SHOW_HOME_LOSS, cur.showHomeLoss),
                 connectButtonStyle = btn,
                 connectAnimationStyle = enumEntry(o.optString(KEY_CONNECT_ANIMATION_STYLE, cur.connectAnimationStyle.name), cur.connectAnimationStyle),
+                newYearMode = o.optBoolean(KEY_NEW_YEAR_MODE, cur.newYearMode),
             )
         }
     }
@@ -419,6 +432,7 @@ object ChumpyUiStore {
                 }
             },
             connectAnimationStyle = enumEntry(prefs.getString(KEY_CONNECT_ANIMATION_STYLE, null), ConnectAnimationStyle.LIQUID_WAVE),
+            newYearMode = prefs.getBoolean(KEY_NEW_YEAR_MODE, true),
         )
     }
 
@@ -482,6 +496,7 @@ object ChumpyUiStore {
             putInt(KEY_CUSTOM_ICON_EPOCH, settings.customIconEpoch)
             putString(KEY_CONNECT_BUTTON_STYLE, settings.connectButtonStyle.name)
             putString(KEY_CONNECT_ANIMATION_STYLE, settings.connectAnimationStyle.name)
+            putBoolean(KEY_NEW_YEAR_MODE, settings.newYearMode)
         }.apply()
     }
 
@@ -543,4 +558,5 @@ object ChumpyUiStore {
     private const val KEY_CUSTOM_ICON_EPOCH = "custom_icon_epoch"
     private const val KEY_CONNECT_BUTTON_STYLE = "connect_button_style"
     private const val KEY_CONNECT_ANIMATION_STYLE = "connect_animation_style"
+    private const val KEY_NEW_YEAR_MODE = "new_year_mode"
 }

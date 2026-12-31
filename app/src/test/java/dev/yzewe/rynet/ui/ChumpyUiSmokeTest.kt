@@ -920,8 +920,8 @@ class ChumpyUiSmokeTest {
 
     @Test
     fun newMinimalistButtonsAndEffectsWorkAndPersist() {
-        assertEquals(10, ConnectButtonStyle.entries.size)
-        assertEquals(11, ConnectAnimationStyle.entries.size)
+        assertEquals(11, ConnectButtonStyle.entries.size)
+        assertEquals(13, ConnectAnimationStyle.entries.size)
         ConnectButtonStyle.entries.forEach { style ->
             assertTrue("Empty title for $style", style.title().isNotBlank())
             assertTrue("Empty summary for $style", style.summary().isNotBlank())
@@ -1063,6 +1063,100 @@ class ChumpyUiSmokeTest {
         rule.onNodeWithTag("home_connect_button").assertIsDisplayed().performClick()
         rule.mainClock.advanceTimeBy(300)
         assertEquals(1, toggles)
+    }
+
+    @Test
+    fun newYearEditionAtmosphereGlobeAndEffectsWork() {
+        val ctx = ApplicationProvider.getApplicationContext<Context>()
+        val festiveGreeting = dev.yzewe.rynet.ui.chumpy.screens.resolveHomeGreeting(
+            ChumpyUiSettings(newYearMode = true),
+            hour = 0,
+        )
+        assertTrue("Expected 2027 greeting, got $festiveGreeting", festiveGreeting?.contains("2027") == true)
+        val regularGreeting = dev.yzewe.rynet.ui.chumpy.screens.resolveHomeGreeting(
+            ChumpyUiSettings(newYearMode = false),
+            hour = 0,
+        )
+        assertTrue("Expected regular greeting, got $regularGreeting", regularGreeting?.contains("2027") == false)
+
+        ChumpyUiStore.update(ctx) { it.copy(newYearMode = false) }
+        assertEquals(false, ChumpyUiStore.current(ctx).newYearMode)
+        ChumpyUiStore.update(ctx) {
+            it.copy(
+                newYearMode = true,
+                connectButtonStyle = ConnectButtonStyle.SNOW_GLOBE,
+                connectAnimationStyle = ConnectAnimationStyle.NEW_YEAR_SALUTE,
+            )
+        }
+        assertEquals(true, ChumpyUiStore.current(ctx).newYearMode)
+
+        val profile = Profile(
+            remarks = "fi-1",
+            name = "🇫🇮 Финляндия",
+            flag = "🇫🇮",
+            group = Group.Main,
+            kind = "VLESS",
+            supported = true,
+            hosts = listOf("fi.example.com"),
+            server = "fi.example.com",
+        )
+        var animStyle by mutableStateOf(ConnectAnimationStyle.WINTER_FLURRY)
+        var status by mutableStateOf(Status.Off)
+        var toggles = 0
+        rule.mainClock.autoAdvance = false
+        rule.setContent {
+            ChumpyTheme(
+                ChumpyUiSettings(
+                    themeMode = ThemeMode.Dark,
+                    newYearMode = true,
+                    connectButtonStyle = ConnectButtonStyle.SNOW_GLOBE,
+                    connectAnimationStyle = animStyle,
+                ),
+            ) {
+                ConnectEffectContainer(style = animStyle) {
+                    androidx.compose.foundation.layout.Box {
+                        ChumpyHomeScreen(
+                            state = ChumpyHomeState(
+                                subscriptionName = "MainSub",
+                                sub = null,
+                                vpn = VpnState(status),
+                                profile = profile,
+                                ping = 32,
+                            ),
+                            onToggle = { toggles++ },
+                            onOpenServers = {},
+                            onPingCurrent = {},
+                            onOpenStats = {},
+                            onOpenAutoWhy = {},
+                            onOpenChain = {},
+                            onGeoDownload = {},
+                            onDismissAlert = {},
+                            onDismissUiError = {},
+                        )
+                        dev.yzewe.rynet.ui.chumpy.components.NewYearAtmosphereOverlay(
+                            enabled = true,
+                            vpnUp = status == Status.On,
+                            dimmed = false,
+                        )
+                    }
+                }
+            }
+        }
+        rule.mainClock.advanceTimeBy(300)
+        rule.waitForIdle()
+        rule.onNodeWithTag("home_connect_button").assertIsDisplayed().performClick()
+        rule.mainClock.advanceTimeBy(200)
+        rule.waitForIdle()
+        assertEquals(1, toggles)
+        rule.runOnUiThread {
+            animStyle = ConnectAnimationStyle.NEW_YEAR_SALUTE
+            status = Status.Connecting
+        }
+        rule.mainClock.advanceTimeBy(450)
+        rule.runOnUiThread { status = Status.On }
+        rule.mainClock.advanceTimeBy(1200)
+        rule.waitForIdle()
+        rule.onNodeWithTag("home_connect_button").assertIsDisplayed()
     }
 
     @Test

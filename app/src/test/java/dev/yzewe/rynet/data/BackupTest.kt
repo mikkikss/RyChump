@@ -156,6 +156,7 @@ class BackupTest {
                 appBrandTitle = "MyChump",
                 connectButtonStyle = dev.yzewe.rynet.ui.chumpy.data.ConnectButtonStyle.QUANTUM_CORE,
                 connectAnimationStyle = dev.yzewe.rynet.ui.chumpy.data.ConnectAnimationStyle.EXPLOSION,
+                newYearMode = false,
             )
         }
         val file = Backup.export(ctx, setOf(Backup.Part.App), "ui")
@@ -168,5 +169,6 @@ class BackupTest {
         assertEquals("MyChump", restored.appBrandTitle)
         assertEquals(dev.yzewe.rynet.ui.chumpy.data.ConnectButtonStyle.QUANTUM_CORE, restored.connectButtonStyle)
         assertEquals(dev.yzewe.rynet.ui.chumpy.data.ConnectAnimationStyle.EXPLOSION, restored.connectAnimationStyle)
+        assertEquals(false, restored.newYearMode)
     }
 }
