@@ -21,10 +21,20 @@ enum class ConnectButtonStyle {
     COOKIE_FLOWER,
     QUANTUM_CORE,
     POWER_RING,
-    TEXT_PILL;
+    TEXT_PILL,
+    SQUIRCLE_HALO,
+    ECLIPSE_DISC,
+    ZEN_RIPPLE,
+    MINIMAL_SWITCH,
+    EQUALIZER_BAR;
 
     val isHeroCentered: Boolean
-        get() = this == COOKIE_FLOWER || this == QUANTUM_CORE || this == POWER_RING
+        get() = this == COOKIE_FLOWER ||
+            this == QUANTUM_CORE ||
+            this == POWER_RING ||
+            this == SQUIRCLE_HALO ||
+            this == ECLIPSE_DISC ||
+            this == ZEN_RIPPLE
 
     fun title(): String = when (this) {
         PILL_WAVE -> tr("Волна в пилюле", "Wavy pill")
@@ -32,6 +42,11 @@ enum class ConnectButtonStyle {
         QUANTUM_CORE -> tr("Квантовое ядро", "Quantum core")
         POWER_RING -> tr("Орбита питания", "Power orbit ring")
         TEXT_PILL -> tr("Кнопка с текстом", "Labeled pill")
+        SQUIRCLE_HALO -> tr("Мягкий квадрат", "Soft squircle")
+        ECLIPSE_DISC -> tr("Затмение", "Eclipse disc")
+        ZEN_RIPPLE -> tr("Дзен-импульс", "Zen pulse")
+        MINIMAL_SWITCH -> tr("Переключатель", "Tactile toggle")
+        EQUALIZER_BAR -> tr("Ритм-линия", "Pulse bars")
     }
 
     fun summary(): String = when (this) {
@@ -40,6 +55,11 @@ enum class ConnectButtonStyle {
         QUANTUM_CORE -> tr("Светящаяся сфера с 3D-орбитами и бегущими искрами", "Glowing energy sphere with 3D plasma orbits & sparks")
         POWER_RING -> tr("Круглое ядро с пульсирующими орбитами", "Circular power core with pulsing rings")
         TEXT_PILL -> tr("Нижняя кнопка с иконкой питания и статусом", "Bottom pill with power icon and status label")
+        SQUIRCLE_HALO -> tr("Минималистичный сквиркл со световым контуром", "Minimalist squircle with a gliding rim glow")
+        ECLIPSE_DISC -> tr("Чистый диск с мягким лунным ореолом по краю", "Clean disc with a quiet lunar corona")
+        ZEN_RIPPLE -> tr("Спокойные расходящиеся кольца и лаконичное ядро", "Calm expanding rings around a minimal core")
+        MINIMAL_SWITCH -> tr("Минималистичный тумблер во всю ширину", "Full-width minimal toggle switch")
+        EQUALIZER_BAR -> tr("Нижняя кнопка с плавными минималистичными штрихами", "Bottom pill with calm minimal rhythmic bars")
     }
 }
 
@@ -49,6 +69,11 @@ enum class ConnectAnimationStyle {
     RIPPLE_RINGS,
     AURORA_SWEEP,
     STARBURST,
+    SILK_VEIL,
+    HORIZON_GLOW,
+    PRISM_RING,
+    FINE_MIST,
+    EDGE_FRAME,
     NONE;
 
     fun title(): String = when (this) {
@@ -57,6 +82,11 @@ enum class ConnectAnimationStyle {
         RIPPLE_RINGS -> tr("Импульс-кольца", "Pulse rings")
         AURORA_SWEEP -> tr("Сияние", "Aurora wave")
         STARBURST -> tr("Вспышка лучей", "Starburst")
+        SILK_VEIL -> tr("Шёлковая вуаль", "Silk veil")
+        HORIZON_GLOW -> tr("Рассвет", "Horizon glow")
+        PRISM_RING -> tr("Стеклянное кольцо", "Glass halo")
+        FINE_MIST -> tr("Тихая пыльца", "Quiet drift")
+        EDGE_FRAME -> tr("Контур экрана", "Screen frame")
         NONE -> tr("Без анимации", "Off")
     }
 
@@ -66,6 +96,11 @@ enum class ConnectAnimationStyle {
         RIPPLE_RINGS -> tr("Тройные расходящиеся неоновые кольца", "Triple expanding concentric neon rings")
         AURORA_SWEEP -> tr("Мягкая волна сияния снизу вверх", "Luminous aurora curtain sweeping upward")
         STARBURST -> tr("Лучи и звёздная вспышка M3", "Radiant rays and starburst flash")
+        SILK_VEIL -> tr("Деликатный диагональный блик по стеклу", "Delicate diagonal glass sheen across the screen")
+        HORIZON_GLOW -> tr("Мягкое свечение, поднимающееся от нижнего края", "Soft ambient glow lifting from the bottom edge")
+        PRISM_RING -> tr("Одно тонкое кольцо с лёгким призматическим переливом", "Single hairline ring with subtle glass dispersion")
+        FINE_MIST -> tr("Редкие светящиеся точки, спокойно тающие вверху", "Sparse luminous motes drifting calmly upward")
+        EDGE_FRAME -> tr("Тонкий световой импульс по периметру экрана", "Sleek light pulse tracing the screen perimeter")
         NONE -> tr("Отключить эффект при подключении", "Disable connect effect")
     }
 }

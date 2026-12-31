@@ -919,6 +919,102 @@ class ChumpyUiSmokeTest {
     }
 
     @Test
+    fun newMinimalistButtonsAndEffectsWorkAndPersist() {
+        assertEquals(10, ConnectButtonStyle.entries.size)
+        assertEquals(11, ConnectAnimationStyle.entries.size)
+        ConnectButtonStyle.entries.forEach { style ->
+            assertTrue("Empty title for $style", style.title().isNotBlank())
+            assertTrue("Empty summary for $style", style.summary().isNotBlank())
+        }
+        ConnectAnimationStyle.entries.forEach { effect ->
+            assertTrue("Empty title for $effect", effect.title().isNotBlank())
+            assertTrue("Empty summary for $effect", effect.summary().isNotBlank())
+        }
+
+        val ctx = ApplicationProvider.getApplicationContext<Context>()
+        ChumpyUiStore.update(ctx) {
+            it.copy(
+                connectButtonStyle = ConnectButtonStyle.SQUIRCLE_HALO,
+                connectAnimationStyle = ConnectAnimationStyle.EDGE_FRAME,
+            )
+        }
+        val persisted = ChumpyUiStore.current(ctx)
+        assertEquals(ConnectButtonStyle.SQUIRCLE_HALO, persisted.connectButtonStyle)
+        assertEquals(ConnectAnimationStyle.EDGE_FRAME, persisted.connectAnimationStyle)
+
+        val pairs = listOf(
+            ConnectButtonStyle.SQUIRCLE_HALO to ConnectAnimationStyle.SILK_VEIL,
+            ConnectButtonStyle.ECLIPSE_DISC to ConnectAnimationStyle.HORIZON_GLOW,
+            ConnectButtonStyle.ZEN_RIPPLE to ConnectAnimationStyle.PRISM_RING,
+            ConnectButtonStyle.MINIMAL_SWITCH to ConnectAnimationStyle.FINE_MIST,
+            ConnectButtonStyle.EQUALIZER_BAR to ConnectAnimationStyle.EDGE_FRAME,
+        )
+        var buttonStyle by mutableStateOf(pairs.first().first)
+        var animStyle by mutableStateOf(pairs.first().second)
+        var status by mutableStateOf(Status.Off)
+        var toggles = 0
+        val profile = Profile(
+            remarks = "fi-1",
+            name = "🇫🇮 Финляндия",
+            flag = "🇫🇮",
+            group = Group.Main,
+            kind = "VLESS",
+            supported = true,
+            hosts = listOf("fi.example.com"),
+            server = "fi.example.com",
+        )
+        rule.mainClock.autoAdvance = false
+        rule.setContent {
+            ChumpyTheme(
+                ChumpyUiSettings(
+                    themeMode = ThemeMode.Dark,
+                    connectButtonStyle = buttonStyle,
+                    connectAnimationStyle = animStyle,
+                ),
+            ) {
+                ConnectEffectContainer(style = animStyle) {
+                    ChumpyHomeScreen(
+                        state = ChumpyHomeState(
+                            subscriptionName = "MainSub",
+                            sub = null,
+                            vpn = VpnState(status),
+                            profile = profile,
+                            ping = 36,
+                        ),
+                        onToggle = { toggles++ },
+                        onOpenServers = {},
+                        onPingCurrent = {},
+                        onOpenStats = {},
+                        onOpenAutoWhy = {},
+                        onOpenChain = {},
+                        onGeoDownload = {},
+                        onDismissAlert = {},
+                        onDismissUiError = {},
+                    )
+                }
+            }
+        }
+        pairs.forEachIndexed { idx, (btn, eff) ->
+            rule.runOnUiThread {
+                buttonStyle = btn
+                animStyle = eff
+                status = Status.Off
+            }
+            rule.mainClock.advanceTimeBy(300)
+            rule.waitForIdle()
+            rule.onNodeWithTag("home_connect_button").assertIsDisplayed().performClick()
+            rule.mainClock.advanceTimeBy(100)
+            rule.waitForIdle()
+            assertEquals("Tap failed for $btn / $eff", idx + 1, toggles)
+            rule.mainClock.advanceTimeBy(350)
+            rule.runOnUiThread { status = Status.Connecting }
+            rule.mainClock.advanceTimeBy(350)
+            rule.runOnUiThread { status = Status.On }
+            rule.mainClock.advanceTimeBy(900)
+        }
+    }
+
+    @Test
     fun connectAnimationNonePlaysCleanly() {
         var anim by mutableStateOf(ConnectAnimationStyle.NONE)
         val profile = Profile(

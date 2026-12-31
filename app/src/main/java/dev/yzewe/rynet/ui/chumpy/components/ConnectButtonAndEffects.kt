@@ -19,12 +19,14 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.sizeIn
@@ -53,11 +55,15 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.RoundRect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.PathMeasure
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.asComposeRenderEffect
 import androidx.compose.ui.graphics.drawscope.DrawScope
@@ -72,6 +78,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.graphics.shapes.Morph
 import androidx.graphics.shapes.MutableCubic
@@ -90,6 +97,7 @@ import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.pow
+import kotlin.math.roundToInt
 import kotlin.math.sin
 import kotlin.random.Random
 
@@ -245,6 +253,33 @@ private fun buildAuroraMotes(): List<AuroraMote> {
     }
 }
 
+private data class FineMistMote(
+    val xSpread: Float,
+    val startYOffset: Float,
+    val riseSpeed: Float,
+    val swayAmpDp: Float,
+    val swayFreq: Float,
+    val radiusDp: Float,
+    val delay: Float,
+    val colorIdx: Int,
+)
+
+private fun buildFineMistMotes(): List<FineMistMote> {
+    val rng = Random(7741)
+    return List(14) { idx ->
+        FineMistMote(
+            xSpread = (rng.nextFloat() - 0.5f) * 0.86f,
+            startYOffset = (rng.nextFloat() - 0.5f) * 0.14f,
+            riseSpeed = 0.42f + rng.nextFloat() * 0.46f,
+            swayAmpDp = 6f + rng.nextFloat() * 14f,
+            swayFreq = 2.4f + rng.nextFloat() * 2.2f,
+            radiusDp = 1.6f + rng.nextFloat() * 1.6f,
+            delay = rng.nextFloat() * 0.24f,
+            colorIdx = idx % 3,
+        )
+    }
+}
+
 @Composable
 fun ConnectEffectContainer(
     style: ConnectAnimationStyle,
@@ -315,6 +350,11 @@ fun ConnectEffectContainer(
             ConnectAnimationStyle.RIPPLE_RINGS -> 1400
             ConnectAnimationStyle.AURORA_SWEEP -> 1450
             ConnectAnimationStyle.STARBURST -> 1200
+            ConnectAnimationStyle.SILK_VEIL -> 1350
+            ConnectAnimationStyle.HORIZON_GLOW -> 1400
+            ConnectAnimationStyle.PRISM_RING -> 1300
+            ConnectAnimationStyle.FINE_MIST -> 1450
+            ConnectAnimationStyle.EDGE_FRAME -> 1350
             ConnectAnimationStyle.NONE -> 0
         }
         if (durationMs <= 0) {
@@ -330,6 +370,10 @@ fun ConnectEffectContainer(
 
     val particles = remember { buildExplosionParticles() }
     val auroraMotes = remember { buildAuroraMotes() }
+    val mistMotes = remember { buildFineMistMotes() }
+    val edgeFramePath = remember { Path() }
+    val edgeSegPath = remember { Path() }
+    val edgeMeasure = remember { PathMeasure() }
     val colors = MaterialTheme.colorScheme
     val palette = remember(colors.primary, colors.secondary, colors.tertiary) {
         listOf(colors.primary, colors.tertiary, colors.secondary, Color.White)
@@ -407,6 +451,33 @@ fun ConnectEffectContainer(
                             origin = resolvedOrigin,
                             progress = p,
                             palette = palette,
+                        )
+                        ConnectAnimationStyle.SILK_VEIL -> drawSilkVeilOverlay(
+                            progress = p,
+                            palette = palette,
+                        )
+                        ConnectAnimationStyle.HORIZON_GLOW -> drawHorizonGlowOverlay(
+                            origin = resolvedOrigin,
+                            progress = p,
+                            palette = palette,
+                        )
+                        ConnectAnimationStyle.PRISM_RING -> drawPrismRingOverlay(
+                            origin = resolvedOrigin,
+                            progress = p,
+                            palette = palette,
+                        )
+                        ConnectAnimationStyle.FINE_MIST -> drawFineMistOverlay(
+                            origin = resolvedOrigin,
+                            progress = p,
+                            motes = mistMotes,
+                            palette = palette,
+                        )
+                        ConnectAnimationStyle.EDGE_FRAME -> drawEdgeFrameOverlay(
+                            progress = p,
+                            palette = palette,
+                            framePath = edgeFramePath,
+                            segPath = edgeSegPath,
+                            measure = edgeMeasure,
                         )
                         ConnectAnimationStyle.NONE -> Unit
                     }
@@ -674,6 +745,230 @@ private fun DrawScope.drawStarburstOverlay(
     )
 }
 
+private fun DrawScope.drawSilkVeilOverlay(
+    progress: Float,
+    palette: List<Color>,
+) {
+    val eased = FastOutSlowInEasing.transform(progress)
+    val env = sin(progress * PI.toFloat()).coerceIn(0f, 1f)
+    if (env <= 0.01f) return
+
+    val diag = hypot(size.width, size.height)
+    val bandW = diag * 0.28f
+    val travel = diag * 1.35f
+    val xPos = -travel * 0.675f + eased * travel
+
+    withTransform({
+        translate(left = size.width * 0.5f, top = size.height * 0.5f)
+        rotate(degrees = 28f, pivot = Offset.Zero)
+    }) {
+        drawRect(
+            brush = Brush.horizontalGradient(
+                colors = listOf(
+                    Color.Transparent,
+                    palette[0].copy(alpha = 0.16f * env),
+                    Color.White.copy(alpha = 0.14f * env),
+                    palette[1].copy(alpha = 0.18f * env),
+                    Color.Transparent,
+                ),
+                startX = xPos - bandW * 0.5f,
+                endX = xPos + bandW * 0.5f,
+            ),
+            topLeft = Offset(xPos - bandW * 0.5f, -diag),
+            size = Size(bandW, diag * 2f),
+        )
+        drawLine(
+            color = Color.White.copy(alpha = 0.26f * env),
+            start = Offset(xPos + bandW * 0.06f, -diag),
+            end = Offset(xPos + bandW * 0.06f, diag),
+            strokeWidth = 1.6.dp.toPx(),
+        )
+    }
+}
+
+private fun DrawScope.drawHorizonGlowOverlay(
+    origin: Offset,
+    progress: Float,
+    palette: List<Color>,
+) {
+    val eased = FastOutSlowInEasing.transform(progress)
+    val env = sin(progress * PI.toFloat()).coerceIn(0f, 1f)
+    if (env <= 0.01f) return
+
+    val anchor = Offset(origin.x, size.height + size.height * 0.06f)
+    val bloomR = hypot(size.width, size.height) * (0.34f + 0.58f * eased)
+    drawCircle(
+        brush = Brush.radialGradient(
+            colors = listOf(
+                Color.White.copy(alpha = 0.18f * env),
+                palette[0].copy(alpha = 0.26f * env),
+                palette[1].copy(alpha = 0.10f * env),
+                Color.Transparent,
+            ),
+            center = anchor,
+            radius = max(1f, bloomR),
+        ),
+        radius = bloomR,
+        center = anchor,
+    )
+
+    val arcR = hypot(size.width, size.height) * (0.18f + 0.72f * eased)
+    drawCircle(
+        color = palette[0].copy(alpha = 0.34f * env),
+        radius = max(1f, arcR),
+        center = anchor,
+        style = Stroke(width = 1.8.dp.toPx()),
+    )
+}
+
+private fun DrawScope.drawPrismRingOverlay(
+    origin: Offset,
+    progress: Float,
+    palette: List<Color>,
+) {
+    val maxR = hypot(size.width, size.height) * 1.08f
+    val eased = 1f - (1f - progress).pow(2.5f)
+    val radius = max(1f, eased * maxR)
+    val env = (1f - progress).coerceIn(0f, 1f)
+    val fadeIn = (progress / 0.10f).coerceIn(0f, 1f)
+    val alpha = fadeIn * env
+    if (alpha <= 0.01f) return
+
+    if (progress < 0.28f) {
+        val coreFade = (1f - progress / 0.28f).coerceIn(0f, 1f)
+        drawCircle(
+            brush = Brush.radialGradient(
+                colors = listOf(Color.White.copy(alpha = 0.26f * coreFade), Color.Transparent),
+                center = origin,
+                radius = max(1f, 64.dp.toPx() * (0.5f + progress * 2f)),
+            ),
+            radius = 64.dp.toPx() * (0.5f + progress * 2f),
+            center = origin,
+        )
+    }
+
+    val shift = 3.dp.toPx() * (0.35f + 0.65f * alpha)
+    drawCircle(
+        color = palette[0].copy(alpha = 0.26f * alpha),
+        radius = max(1f, radius - shift),
+        center = origin,
+        style = Stroke(width = 1.6.dp.toPx()),
+    )
+    drawCircle(
+        color = palette[1].copy(alpha = 0.24f * alpha),
+        radius = radius + shift,
+        center = origin,
+        style = Stroke(width = 1.6.dp.toPx()),
+    )
+    drawCircle(
+        color = Color.White.copy(alpha = 0.62f * alpha),
+        radius = radius,
+        center = origin,
+        style = Stroke(width = 1.8.dp.toPx()),
+    )
+}
+
+private fun DrawScope.drawFineMistOverlay(
+    origin: Offset,
+    progress: Float,
+    motes: List<FineMistMote>,
+    palette: List<Color>,
+) {
+    val riseSpan = size.height * 0.85f
+    for (mote in motes) {
+        val local = ((progress - mote.delay) / (1f - mote.delay)).coerceIn(0f, 1f)
+        if (local <= 0.001f || local >= 0.999f) continue
+        val eased = FastOutSlowInEasing.transform(local)
+        val alpha = sin(local * PI.toFloat()).coerceIn(0f, 1f)
+        val baseX = origin.x + mote.xSpread * size.width
+        val sway = sin(local * mote.swayFreq * PI.toFloat()) * mote.swayAmpDp.dp.toPx()
+        val x = baseX + sway
+        val y = origin.y + mote.startYOffset * size.height - eased * riseSpan * mote.riseSpeed
+        val r = mote.radiusDp.dp.toPx()
+        val col = palette[mote.colorIdx]
+        drawCircle(
+            color = col.copy(alpha = 0.22f * alpha),
+            radius = r * 2.8f,
+            center = Offset(x, y),
+        )
+        drawCircle(
+            color = Color.White.copy(alpha = 0.72f * alpha),
+            radius = r,
+            center = Offset(x, y),
+        )
+    }
+}
+
+private fun DrawScope.drawEdgeFrameOverlay(
+    progress: Float,
+    palette: List<Color>,
+    framePath: Path,
+    segPath: Path,
+    measure: PathMeasure,
+) {
+    val inset = 2.dp.toPx()
+    val w = size.width - inset * 2f
+    val h = size.height - inset * 2f
+    if (w <= 4f || h <= 4f) return
+
+    val corner = min(28.dp.toPx(), min(w, h) * 0.22f)
+    val fade = sin(progress * PI.toFloat()).coerceIn(0f, 1f)
+    if (fade <= 0.01f) return
+    val eased = FastOutSlowInEasing.transform(progress)
+
+    val rect = Rect(inset, inset, size.width - inset, size.height - inset)
+    val cr = CornerRadius(corner, corner)
+    framePath.rewind()
+    framePath.addRoundRect(RoundRect(rect, cr))
+    measure.setPath(framePath, false)
+    val total = measure.length
+    if (total <= 1f) return
+
+    // RoundRect path starts on the top edge near top-left; find bottom-center and top-center fractions
+    val bottomCenter = w * 0.5f + h + w * 0.5f - corner * 1.1f
+    val half = total * 0.5f
+    val tailSpan = total * 0.20f
+    val travel = eased * (half + tailSpan * 0.5f)
+    val headOffset = (travel - tailSpan * 0.2f).coerceIn(0f, half)
+    val segLen = (travel - (travel - tailSpan).coerceAtLeast(0f)).coerceAtLeast(1f)
+
+    fun drawWrappedSegment(startDist: Float, endDist: Float, color: Color, width: Float) {
+        val len = endDist - startDist
+        if (len <= 0.5f) return
+        val s = ((startDist % total) + total) % total
+        val e = s + len
+        segPath.rewind()
+        if (e <= total) {
+            measure.getSegment(s, e, segPath, true)
+        } else {
+            measure.getSegment(s, total, segPath, true)
+            measure.getSegment(0f, e - total, segPath, true)
+        }
+        drawPath(segPath, color = color, style = Stroke(width = width, cap = StrokeCap.Round))
+    }
+
+    // Subtle full perimeter tint
+    drawRoundRect(
+        color = palette[0].copy(alpha = 0.14f * fade),
+        topLeft = rect.topLeft,
+        size = rect.size,
+        cornerRadius = cr,
+        style = Stroke(width = 1.dp.toPx()),
+    )
+
+    // Symmetric pulse traveling up left and right sides simultaneously
+    val startBase = bottomCenter
+    val leftStart = startBase + headOffset - segLen
+    val leftEnd = startBase + headOffset
+    val rightStart = startBase - headOffset
+    val rightEnd = startBase - headOffset + segLen
+
+    drawWrappedSegment(leftStart, leftEnd, palette[0].copy(alpha = 0.26f * fade), 8.dp.toPx())
+    drawWrappedSegment(leftStart, leftEnd, Color.White.copy(alpha = 0.72f * fade), 2.8.dp.toPx())
+    drawWrappedSegment(rightStart, rightEnd, palette[1].copy(alpha = 0.26f * fade), 8.dp.toPx())
+    drawWrappedSegment(rightStart, rightEnd, Color.White.copy(alpha = 0.72f * fade), 2.8.dp.toPx())
+}
+
 @Composable
 fun HomeConnectButton(
     style: ConnectButtonStyle,
@@ -728,6 +1023,41 @@ fun HomeConnectButton(
             modifier = modifier.then(trackCenter).testTag("home_connect_button"),
         )
         ConnectButtonStyle.POWER_RING -> ConnectPowerRingButton(
+            status = status,
+            blocked = blocked,
+            statusLabel = statusLabel,
+            onClick = ::handleTap,
+            modifier = modifier.then(trackCenter).testTag("home_connect_button"),
+        )
+        ConnectButtonStyle.SQUIRCLE_HALO -> ConnectSquircleHaloButton(
+            status = status,
+            blocked = blocked,
+            statusLabel = statusLabel,
+            onClick = ::handleTap,
+            modifier = modifier.then(trackCenter).testTag("home_connect_button"),
+        )
+        ConnectButtonStyle.ECLIPSE_DISC -> ConnectEclipseDiscButton(
+            status = status,
+            blocked = blocked,
+            statusLabel = statusLabel,
+            onClick = ::handleTap,
+            modifier = modifier.then(trackCenter).testTag("home_connect_button"),
+        )
+        ConnectButtonStyle.ZEN_RIPPLE -> ConnectZenRippleButton(
+            status = status,
+            blocked = blocked,
+            statusLabel = statusLabel,
+            onClick = ::handleTap,
+            modifier = modifier.then(trackCenter).testTag("home_connect_button"),
+        )
+        ConnectButtonStyle.MINIMAL_SWITCH -> ConnectMinimalSwitchButton(
+            status = status,
+            blocked = blocked,
+            statusLabel = statusLabel,
+            onClick = ::handleTap,
+            modifier = modifier.then(trackCenter).testTag("home_connect_button"),
+        )
+        ConnectButtonStyle.EQUALIZER_BAR -> ConnectEqualizerBarButton(
             status = status,
             blocked = blocked,
             statusLabel = statusLabel,
@@ -1341,6 +1671,629 @@ private fun ConnectPowerRingButton(
 }
 
 @Composable
+private fun ConnectSquircleHaloButton(
+    status: Status,
+    blocked: Boolean,
+    statusLabel: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = MaterialTheme.colorScheme
+    val motion = MaterialTheme.motionScheme
+    val up = status == Status.On || blocked
+    val connecting = status == Status.Connecting
+    val active = up || connecting
+    val interactionSource = remember { MutableInteractionSource() }
+    val pressed by interactionSource.collectIsPressedAsState()
+    var taps by remember { mutableIntStateOf(0) }
+    val heroSize = if (isSmallScreen()) 188.dp else 214.dp
+
+    val cornerDp by animateDpAsState(
+        targetValue = if (up) 54.dp else 46.dp,
+        animationSpec = motion.defaultSpatialSpec(),
+        label = "squircle corner",
+    )
+    val fill by animateColorAsState(
+        targetValue = when {
+            up -> colors.primary
+            connecting -> colors.primaryContainer
+            else -> colors.secondaryContainer
+        }.withSurfaceOpacity(),
+        animationSpec = motion.defaultEffectsSpec(),
+        label = "squircle fill",
+    )
+    val fg by animateColorAsState(
+        targetValue = when {
+            up -> colors.onPrimary
+            connecting -> colors.onPrimaryContainer
+            else -> colors.onSecondaryContainer
+        },
+        animationSpec = motion.defaultEffectsSpec(),
+        label = "squircle fg",
+    )
+    val rimAlpha by animateFloatAsState(
+        targetValue = if (active) 1f else 0f,
+        animationSpec = motion.defaultEffectsSpec(),
+        label = "squircle rim alpha",
+    )
+    val dotAlpha by animateFloatAsState(
+        targetValue = if (up) 1f else 0f,
+        animationSpec = motion.defaultEffectsSpec(),
+        label = "squircle dot alpha",
+    )
+    val onStage = LocalPageOnStage.current
+    val phaseState = rememberContinuousPhase(
+        running = active,
+        targetSpeed = if (connecting) 2.2f else 0.65f,
+        onStage = onStage,
+        damping = 4.5f,
+    )
+    val rimPath = remember { Path() }
+    val segPath = remember { Path() }
+    val measure = remember { PathMeasure() }
+
+    Surface(
+        onClick = {
+            taps++
+            onClick()
+        },
+        shape = RoundedCornerShape(cornerDp),
+        color = Color.Transparent,
+        interactionSource = interactionSource,
+        modifier = modifier
+            .sizeIn(maxWidth = heroSize, maxHeight = heroSize)
+            .aspectRatio(1f, matchHeightConstraintsFirst = true)
+            .semantics { contentDescription = statusLabel },
+    ) {
+        Box(
+            contentAlignment = Alignment.Center,
+            modifier = Modifier
+                .fillMaxSize()
+                .pressBounce(pressed, taps),
+        ) {
+            Canvas(Modifier.fillMaxSize()) {
+                val inset = 14.dp.toPx()
+                val innerSize = Size(size.width - inset * 2f, size.height - inset * 2f)
+                val innerCorner = (cornerDp.toPx() - 6.dp.toPx()).coerceAtLeast(18.dp.toPx())
+                drawRoundRect(
+                    color = fill,
+                    topLeft = Offset(inset, inset),
+                    size = innerSize,
+                    cornerRadius = CornerRadius(innerCorner, innerCorner),
+                )
+                drawRoundRect(
+                    color = if (up) colors.primary.copy(alpha = 0.25f) else colors.outlineVariant.copy(alpha = 0.42f),
+                    topLeft = Offset(inset, inset),
+                    size = innerSize,
+                    cornerRadius = CornerRadius(innerCorner, innerCorner),
+                    style = Stroke(width = 1.25.dp.toPx()),
+                )
+
+                val outerInset = 4.dp.toPx()
+                val outerCorner = cornerDp.toPx() + 4.dp.toPx()
+                val rect = Rect(outerInset, outerInset, size.width - outerInset, size.height - outerInset)
+                rimPath.rewind()
+                rimPath.addRoundRect(RoundRect(rect, CornerRadius(outerCorner, outerCorner)))
+                drawPath(
+                    path = rimPath,
+                    color = colors.outlineVariant.copy(alpha = if (active) 0.24f else 0.14f),
+                    style = Stroke(width = 1.2.dp.toPx()),
+                )
+                if (rimAlpha > 0.01f) {
+                    measure.setPath(rimPath, false)
+                    val total = measure.length
+                    if (total > 1f) {
+                        val segLen = total * (if (connecting) 0.24f else 0.18f)
+                        val start = ((phaseState.value * 0.14 * total) % total).toFloat()
+                        val end = start + segLen
+                        segPath.rewind()
+                        if (end <= total) {
+                            measure.getSegment(start, end, segPath, true)
+                        } else {
+                            measure.getSegment(start, total, segPath, true)
+                            measure.getSegment(0f, end - total, segPath, true)
+                        }
+                        drawPath(
+                            path = segPath,
+                            color = (if (connecting) colors.tertiary else colors.primary).copy(alpha = 0.85f * rimAlpha),
+                            style = Stroke(width = 2.6.dp.toPx(), cap = StrokeCap.Round),
+                        )
+                    }
+                }
+            }
+
+            Box(contentAlignment = Alignment.Center) {
+                Icon(
+                    painter = painterResource(R.drawable.chumpy_ic_power),
+                    contentDescription = null,
+                    tint = fg,
+                    modifier = Modifier.size(44.dp),
+                )
+                if (dotAlpha > 0.01f) {
+                    Canvas(
+                        modifier = Modifier
+                            .offset(y = 36.dp)
+                            .size(6.dp),
+                    ) {
+                        drawCircle(color = fg.copy(alpha = 0.85f * dotAlpha))
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ConnectEclipseDiscButton(
+    status: Status,
+    blocked: Boolean,
+    statusLabel: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = MaterialTheme.colorScheme
+    val motion = MaterialTheme.motionScheme
+    val up = status == Status.On || blocked
+    val connecting = status == Status.Connecting
+    val active = up || connecting
+    val interactionSource = remember { MutableInteractionSource() }
+    val pressed by interactionSource.collectIsPressedAsState()
+    var taps by remember { mutableIntStateOf(0) }
+    val orbSize = if (isSmallScreen()) 188.dp else 216.dp
+    val discSize = if (isSmallScreen()) 136.dp else 156.dp
+
+    val discColor by animateColorAsState(
+        targetValue = when {
+            up -> colors.surfaceContainerHighest
+            connecting -> colors.surfaceContainerHigh
+            else -> colors.surfaceContainerHigh
+        }.withSurfaceOpacity(),
+        animationSpec = motion.defaultEffectsSpec(),
+        label = "eclipse disc",
+    )
+    val iconColor by animateColorAsState(
+        targetValue = when {
+            up -> colors.primary
+            connecting -> colors.tertiary
+            else -> colors.onSurfaceVariant
+        },
+        animationSpec = motion.defaultEffectsSpec(),
+        label = "eclipse icon",
+    )
+    val coronaAlpha by animateFloatAsState(
+        targetValue = when {
+            up -> 0.56f
+            connecting -> 0.44f
+            else -> 0.14f
+        },
+        animationSpec = motion.defaultEffectsSpec(),
+        label = "eclipse corona",
+    )
+    val onStage = LocalPageOnStage.current
+    val phaseState = rememberContinuousPhase(
+        running = active,
+        targetSpeed = if (connecting) 2.4f else 0.55f,
+        onStage = onStage,
+        damping = 4.5f,
+    )
+
+    Surface(
+        onClick = {
+            taps++
+            onClick()
+        },
+        shape = CircleShape,
+        color = Color.Transparent,
+        interactionSource = interactionSource,
+        modifier = modifier
+            .sizeIn(maxWidth = orbSize, maxHeight = orbSize)
+            .aspectRatio(1f, matchHeightConstraintsFirst = true)
+            .semantics { contentDescription = statusLabel },
+    ) {
+        Box(
+            contentAlignment = Alignment.Center,
+            modifier = Modifier
+                .fillMaxSize()
+                .pressBounce(pressed, taps),
+        ) {
+            Canvas(Modifier.fillMaxSize()) {
+                val minDim = size.minDimension
+                val angle = ((phaseState.value * 54.0) % 360.0).toFloat()
+                val rad = Math.toRadians(angle.toDouble()).toFloat()
+                val glowOffset = Offset(
+                    x = center.x + cos(rad) * minDim * 0.085f,
+                    y = center.y + sin(rad) * minDim * 0.085f,
+                )
+                drawCircle(
+                    brush = Brush.radialGradient(
+                        colors = listOf(
+                            (if (connecting) colors.tertiary else colors.primary).copy(alpha = coronaAlpha),
+                            colors.primary.copy(alpha = coronaAlpha * 0.28f),
+                            Color.Transparent,
+                        ),
+                        center = glowOffset,
+                        radius = minDim * 0.48f,
+                    ),
+                    radius = minDim * 0.48f,
+                    center = glowOffset,
+                )
+                drawCircle(
+                    color = colors.primary.copy(alpha = if (active) 0.16f else 0.08f),
+                    radius = minDim * 0.42f,
+                    style = Stroke(width = 1.dp.toPx()),
+                )
+                if (coronaAlpha > 0.16f) {
+                    drawArc(
+                        color = (if (connecting) colors.tertiary else colors.primary).copy(alpha = 0.78f),
+                        startAngle = angle - 52f,
+                        sweepAngle = 104f,
+                        useCenter = false,
+                        topLeft = Offset(minDim * 0.08f, minDim * 0.08f),
+                        size = Size(minDim * 0.84f, minDim * 0.84f),
+                        style = Stroke(width = 2.2.dp.toPx(), cap = StrokeCap.Round),
+                    )
+                }
+            }
+
+            Surface(
+                shape = CircleShape,
+                color = discColor,
+                contentColor = iconColor,
+                modifier = Modifier
+                    .size(discSize)
+                    .border(
+                        width = 1.dp,
+                        color = if (up) colors.primary.copy(alpha = 0.45f) else colors.outlineVariant.copy(alpha = 0.38f),
+                        shape = CircleShape,
+                    ),
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        painter = painterResource(R.drawable.chumpy_ic_power),
+                        contentDescription = null,
+                        modifier = Modifier.size(42.dp),
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ConnectZenRippleButton(
+    status: Status,
+    blocked: Boolean,
+    statusLabel: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = MaterialTheme.colorScheme
+    val motion = MaterialTheme.motionScheme
+    val up = status == Status.On || blocked
+    val connecting = status == Status.Connecting
+    val active = up || connecting
+    val interactionSource = remember { MutableInteractionSource() }
+    val pressed by interactionSource.collectIsPressedAsState()
+    var taps by remember { mutableIntStateOf(0) }
+    val orbSize = if (isSmallScreen()) 192.dp else 224.dp
+    val coreSize = if (isSmallScreen()) 112.dp else 130.dp
+
+    val coreColor by animateColorAsState(
+        targetValue = when {
+            up -> colors.primary
+            connecting -> colors.primaryContainer
+            else -> colors.secondaryContainer
+        }.withSurfaceOpacity(),
+        animationSpec = motion.defaultEffectsSpec(),
+        label = "zen core color",
+    )
+    val iconTint by animateColorAsState(
+        targetValue = when {
+            up -> colors.onPrimary
+            connecting -> colors.onPrimaryContainer
+            else -> colors.onSecondaryContainer
+        },
+        animationSpec = motion.defaultEffectsSpec(),
+        label = "zen icon tint",
+    )
+    val ringAmp by animateFloatAsState(
+        targetValue = if (up) 0.52f else if (connecting) 0.62f else 0f,
+        animationSpec = motion.defaultEffectsSpec(),
+        label = "zen ring amp",
+    )
+    val onStage = LocalPageOnStage.current
+    val phaseState = rememberContinuousPhase(
+        running = active,
+        targetSpeed = if (connecting) 1.6f else 0.55f,
+        onStage = onStage,
+        damping = 4.5f,
+    )
+
+    Surface(
+        onClick = {
+            taps++
+            onClick()
+        },
+        shape = CircleShape,
+        color = Color.Transparent,
+        interactionSource = interactionSource,
+        modifier = modifier
+            .sizeIn(maxWidth = orbSize, maxHeight = orbSize)
+            .aspectRatio(1f, matchHeightConstraintsFirst = true)
+            .semantics { contentDescription = statusLabel },
+    ) {
+        Box(
+            contentAlignment = Alignment.Center,
+            modifier = Modifier
+                .fillMaxSize()
+                .pressBounce(pressed, taps),
+        ) {
+            Canvas(Modifier.fillMaxSize()) {
+                val outerR = size.minDimension * 0.49f
+                val innerR = (coreSize.toPx() * 0.5f).coerceAtMost(outerR * 0.85f)
+                // Quiet resting halo when disconnected
+                drawCircle(
+                    color = colors.outlineVariant.copy(alpha = 0.28f),
+                    radius = innerR + 12.dp.toPx(),
+                    style = Stroke(width = 1.dp.toPx()),
+                )
+                if (ringAmp > 0.01f) {
+                    val phase = phaseState.value
+                    for (i in 0 until 3) {
+                        val t = ((phase * 0.34 + i / 3.0) % 1.0).toFloat()
+                        val r = innerR + t * (outerR - innerR)
+                        val a = sin(t * PI.toFloat()).coerceIn(0f, 1f) * (1f - t * 0.55f) * ringAmp
+                        drawCircle(
+                            color = (if (connecting) colors.tertiary else colors.primary).copy(alpha = a),
+                            radius = r,
+                            style = Stroke(width = 1.6.dp.toPx()),
+                        )
+                    }
+                }
+            }
+
+            Surface(
+                shape = CircleShape,
+                color = coreColor,
+                contentColor = iconTint,
+                modifier = Modifier.size(coreSize),
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        painter = painterResource(R.drawable.chumpy_ic_power),
+                        contentDescription = null,
+                        modifier = Modifier.size(42.dp),
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ConnectMinimalSwitchButton(
+    status: Status,
+    blocked: Boolean,
+    statusLabel: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = MaterialTheme.colorScheme
+    val motion = MaterialTheme.motionScheme
+    val up = status == Status.On || blocked
+    val connecting = status == Status.Connecting
+    val position by animateFloatAsState(
+        targetValue = when {
+            up -> 1f
+            connecting -> 0.5f
+            else -> 0f
+        },
+        animationSpec = motion.defaultSpatialSpec(),
+        label = "minimal switch position",
+    )
+    val trackBg by animateColorAsState(
+        targetValue = (if (up) colors.primary else colors.surfaceContainerHigh).withSurfaceOpacity(),
+        animationSpec = motion.defaultEffectsSpec(),
+        label = "minimal switch track",
+    )
+    val thumbBg by animateColorAsState(
+        targetValue = when {
+            up -> colors.onPrimary
+            connecting -> colors.primaryContainer
+            else -> colors.secondaryContainer
+        },
+        animationSpec = motion.defaultEffectsSpec(),
+        label = "minimal switch thumb",
+    )
+    val thumbIcon by animateColorAsState(
+        targetValue = when {
+            up -> colors.primary
+            connecting -> colors.onPrimaryContainer
+            else -> colors.onSecondaryContainer
+        },
+        animationSpec = motion.defaultEffectsSpec(),
+        label = "minimal switch icon",
+    )
+    val labelAlpha by animateFloatAsState(
+        targetValue = if (connecting) 0f else 1f,
+        animationSpec = motion.defaultEffectsSpec(),
+        label = "minimal switch label alpha",
+    )
+    val onStage = LocalPageOnStage.current
+    val spinState = rememberContinuousPhase(
+        running = connecting,
+        targetSpeed = 3.2f,
+        onStage = onStage,
+        damping = 4.5f,
+    )
+
+    Surface(
+        onClick = onClick,
+        shape = CircleShape,
+        color = trackBg,
+        modifier = modifier
+            .fillMaxWidth()
+            .height(64.dp)
+            .border(
+                width = 1.dp,
+                color = if (up) colors.primary.copy(alpha = 0.2f) else colors.outlineVariant.copy(alpha = 0.48f),
+                shape = CircleShape,
+            )
+            .semantics { contentDescription = statusLabel },
+    ) {
+        BoxWithConstraints(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(7.dp),
+            contentAlignment = Alignment.CenterStart,
+        ) {
+            val thumbSize = 50.dp
+            val maxTravelPx = with(androidx.compose.ui.platform.LocalDensity.current) {
+                (maxWidth - thumbSize).coerceAtLeast(0.dp).toPx()
+            }
+            if (labelAlpha > 0.01f) {
+                Text(
+                    text = statusLabel,
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Medium,
+                    color = (if (up) colors.onPrimary else colors.onSurfaceVariant).copy(alpha = labelAlpha),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier
+                        .align(if (up) Alignment.CenterStart else Alignment.CenterEnd)
+                        .padding(
+                            start = if (up) 20.dp else 64.dp,
+                            end = if (up) 64.dp else 20.dp,
+                        ),
+                )
+            }
+            Box(
+                modifier = Modifier
+                    .offset { IntOffset((maxTravelPx * position).roundToInt(), 0) }
+                    .size(thumbSize),
+                contentAlignment = Alignment.Center,
+            ) {
+                if (connecting) {
+                    Canvas(Modifier.fillMaxSize()) {
+                        val deg = ((spinState.value * 90.0) % 360.0).toFloat()
+                        drawArc(
+                            color = colors.primary,
+                            startAngle = deg,
+                            sweepAngle = 100f,
+                            useCenter = false,
+                            style = Stroke(width = 2.4.dp.toPx(), cap = StrokeCap.Round),
+                        )
+                    }
+                }
+                Surface(
+                    shape = CircleShape,
+                    color = thumbBg,
+                    contentColor = thumbIcon,
+                    modifier = Modifier.size(if (connecting) 42.dp else thumbSize),
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            painter = painterResource(R.drawable.chumpy_ic_power),
+                            contentDescription = null,
+                            modifier = Modifier.size(22.dp),
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ConnectEqualizerBarButton(
+    status: Status,
+    blocked: Boolean,
+    statusLabel: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = MaterialTheme.colorScheme
+    val motion = MaterialTheme.motionScheme
+    val up = status == Status.On || blocked
+    val connecting = status == Status.Connecting
+    val active = up || connecting
+    val corner by animateDpAsState(
+        targetValue = if (up) 22.dp else 32.dp,
+        animationSpec = motion.defaultSpatialSpec(),
+        label = "equalizer corner",
+    )
+    val container by animateColorAsState(
+        targetValue = (if (up) colors.primary else colors.secondaryContainer).withSurfaceOpacity(),
+        animationSpec = motion.defaultEffectsSpec(),
+        label = "equalizer container",
+    )
+    val content by animateColorAsState(
+        targetValue = if (up) colors.onPrimary else colors.onSecondaryContainer,
+        animationSpec = motion.defaultEffectsSpec(),
+        label = "equalizer content",
+    )
+    val barAmp by animateFloatAsState(
+        targetValue = when {
+            up -> 1f
+            connecting -> 0.85f
+            else -> 0f
+        },
+        animationSpec = motion.defaultSpatialSpec(),
+        label = "equalizer amp",
+    )
+    val onStage = LocalPageOnStage.current
+    val phaseState = rememberContinuousPhase(
+        running = active,
+        targetSpeed = if (connecting) 2.2f else 0.95f,
+        onStage = onStage,
+        damping = 4.5f,
+    )
+
+    Button(
+        onClick = onClick,
+        shape = RoundedCornerShape(corner),
+        colors = ButtonDefaults.buttonColors(
+            containerColor = container,
+            contentColor = content,
+        ),
+        contentPadding = PaddingValues(horizontal = 24.dp, vertical = 0.dp),
+        modifier = modifier
+            .height(64.dp)
+            .fillMaxWidth()
+            .semantics { contentDescription = statusLabel },
+    ) {
+        Canvas(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(28.dp),
+        ) {
+            val count = 9
+            val spacing = 12.dp.toPx()
+            val totalW = spacing * (count - 1)
+            val startX = (size.width - totalW) * 0.5f
+            val cy = size.height * 0.5f
+            val minH = 4.dp.toPx()
+            val maxH = size.height - 4.dp.toPx()
+            val phase = phaseState.value.toFloat()
+
+            for (i in 0 until count) {
+                val x = startX + i * spacing
+                val wave = 0.5f + 0.5f * sin(phase * 2.1f + i * 0.72f)
+                val envelope = if (connecting) 1f else (0.55f + 0.45f * sin((i / (count - 1f)) * PI.toFloat()))
+                val h = minH + (maxH - minH) * wave * envelope * barAmp
+                drawLine(
+                    color = content.copy(alpha = if (active) 0.92f else 0.65f),
+                    start = Offset(x, cy - h * 0.5f),
+                    end = Offset(x, cy + h * 0.5f),
+                    strokeWidth = 3.5.dp.toPx(),
+                    cap = StrokeCap.Round,
+                )
+            }
+        }
+    }
+}
+
+@Composable
 fun ConnectButtonStylePreview(
     style: ConnectButtonStyle,
     selected: Boolean,
@@ -1412,6 +2365,71 @@ fun ConnectButtonStylePreview(
                             contentDescription = null,
                             tint = if (selected) colors.onPrimary else colors.surface,
                             modifier = Modifier.size(12.dp),
+                        )
+                    }
+                }
+                ConnectButtonStyle.SQUIRCLE_HALO -> Canvas(Modifier.size(30.dp)) {
+                    val pad = 4.dp.toPx()
+                    val s = size.minDimension - pad * 2f
+                    drawRoundRect(
+                        color = fg.copy(alpha = 0.28f),
+                        topLeft = Offset(1.dp.toPx(), 1.dp.toPx()),
+                        size = Size(size.minDimension - 2.dp.toPx(), size.minDimension - 2.dp.toPx()),
+                        cornerRadius = CornerRadius(10.dp.toPx(), 10.dp.toPx()),
+                        style = Stroke(width = 1.4.dp.toPx()),
+                    )
+                    drawRoundRect(
+                        color = fg,
+                        topLeft = Offset(pad, pad),
+                        size = Size(s, s),
+                        cornerRadius = CornerRadius(7.dp.toPx(), 7.dp.toPx()),
+                    )
+                }
+                ConnectButtonStyle.ECLIPSE_DISC -> Canvas(Modifier.size(30.dp)) {
+                    val r = size.minDimension * 0.36f
+                    drawArc(
+                        color = fg.copy(alpha = 0.65f),
+                        startAngle = -140f,
+                        sweepAngle = 120f,
+                        useCenter = false,
+                        topLeft = Offset(center.x - r * 1.24f, center.y - r * 1.24f),
+                        size = Size(r * 2.48f, r * 2.48f),
+                        style = Stroke(width = 1.8.dp.toPx(), cap = StrokeCap.Round),
+                    )
+                    drawCircle(color = fg.copy(alpha = 0.22f), radius = r)
+                    drawCircle(color = fg, radius = r, style = Stroke(width = 1.2.dp.toPx()))
+                }
+                ConnectButtonStyle.ZEN_RIPPLE -> Canvas(Modifier.size(30.dp)) {
+                    val r = size.minDimension * 0.46f
+                    drawCircle(color = fg.copy(alpha = 0.24f), radius = r, style = Stroke(width = 1.2.dp.toPx()))
+                    drawCircle(color = fg.copy(alpha = 0.46f), radius = r * 0.72f, style = Stroke(width = 1.2.dp.toPx()))
+                    drawCircle(color = fg, radius = r * 0.42f)
+                }
+                ConnectButtonStyle.MINIMAL_SWITCH -> Canvas(Modifier.fillMaxWidth().height(20.dp)) {
+                    val h = size.height
+                    drawRoundRect(
+                        color = fg.copy(alpha = 0.26f),
+                        topLeft = Offset(2.dp.toPx(), 1.dp.toPx()),
+                        size = Size(size.width - 4.dp.toPx(), h - 2.dp.toPx()),
+                        cornerRadius = CornerRadius(h * 0.5f, h * 0.5f),
+                    )
+                    val thumbR = (h - 6.dp.toPx()) * 0.5f
+                    drawCircle(color = fg, radius = thumbR, center = Offset(size.width - thumbR - 5.dp.toPx(), h * 0.5f))
+                }
+                ConnectButtonStyle.EQUALIZER_BAR -> Canvas(Modifier.fillMaxWidth().height(20.dp)) {
+                    val heights = floatArrayOf(0.32f, 0.55f, 0.85f, 0.62f, 0.94f, 0.48f, 0.76f)
+                    val spacing = 5.5.dp.toPx()
+                    val startX = (size.width - spacing * (heights.size - 1)) * 0.5f
+                    val cy = size.height * 0.5f
+                    heights.forEachIndexed { idx, frac ->
+                        val halfH = size.height * 0.42f * frac
+                        val x = startX + idx * spacing
+                        drawLine(
+                            color = fg,
+                            start = Offset(x, cy - halfH),
+                            end = Offset(x, cy + halfH),
+                            strokeWidth = 2.4.dp.toPx(),
+                            cap = StrokeCap.Round,
                         )
                     }
                 }

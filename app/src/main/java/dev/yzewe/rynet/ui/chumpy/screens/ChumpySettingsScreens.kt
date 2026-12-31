@@ -2048,10 +2048,8 @@ private fun ConnectAnimationPickerDialog(
         title = { Text(tr("Анимация при включении", "Connect animation")) },
         text = {
             Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 Surface(
                     shape = RoundedCornerShape(20.dp),
@@ -2105,45 +2103,53 @@ private fun ConnectAnimationPickerDialog(
                     }
                 }
 
-                ConnectAnimationStyle.entries.forEach { option ->
-                    val chosen = option == current
-                    Surface(
-                        onClick = {
-                            poke()
-                            previewStyle = option
-                            onSelect(option)
-                            if (option != ConnectAnimationStyle.NONE) {
-                                previewTrigger++
-                            }
-                        },
-                        shape = RoundedCornerShape(16.dp),
-                        color = if (chosen) colors.primaryContainer else colors.surfaceContainerHigh,
-                        contentColor = if (chosen) colors.onPrimaryContainer else colors.onSurface,
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f, fill = false)
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    ConnectAnimationStyle.entries.forEach { option ->
+                        val chosen = option == current
+                        Surface(
+                            onClick = {
+                                poke()
+                                previewStyle = option
+                                onSelect(option)
+                                if (option != ConnectAnimationStyle.NONE) {
+                                    previewTrigger++
+                                }
+                            },
+                            shape = RoundedCornerShape(16.dp),
+                            color = if (chosen) colors.primaryContainer else colors.surfaceContainerHigh,
+                            contentColor = if (chosen) colors.onPrimaryContainer else colors.onSurface,
+                            modifier = Modifier.fillMaxWidth(),
                         ) {
-                            Column(Modifier.weight(1f)) {
-                                Text(
-                                    text = option.title(),
-                                    style = MaterialTheme.typography.titleSmall,
-                                    fontWeight = FontWeight.SemiBold,
-                                )
-                                Text(
-                                    text = option.summary(),
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = if (chosen) colors.onPrimaryContainer.copy(alpha = 0.78f) else colors.onSurfaceVariant,
-                                )
-                            }
-                            if (chosen) {
-                                Icon(
-                                    painter = painterResource(R.drawable.chumpy_ic_check),
-                                    contentDescription = null,
-                                    modifier = Modifier.size(18.dp),
-                                )
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                Column(Modifier.weight(1f)) {
+                                    Text(
+                                        text = option.title(),
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                    )
+                                    Text(
+                                        text = option.summary(),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = if (chosen) colors.onPrimaryContainer.copy(alpha = 0.78f) else colors.onSurfaceVariant,
+                                    )
+                                }
+                                if (chosen) {
+                                    Icon(
+                                        painter = painterResource(R.drawable.chumpy_ic_check),
+                                        contentDescription = null,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                }
                             }
                         }
                     }
